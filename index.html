@@ -894,7 +894,7 @@ function lobby() {                               // redraws only when something 
     else if (p !== one) li.append(challengeButton(p));
     return li;
   }));
-  const online = !WEB ? !!room : Link.relay || Link.p2p, n = all.length;
+  const n = all.length, online = !WEB ? !!room : Link.relay || Link.p2p || n > 0;
   $("net").className = online ? "on" : ""; $("net").textContent = online ? "Connected, " + (n ? n + (n === 1 ? " other" : " others") + " online" : "nobody else online") : "Connecting\u2026";
   $("name").textContent = "You are " + myName; $("musicBtn").textContent = musicOn ? "Music on" : "Music off"; $("inviteBtn").hidden = !WEB || roomFailed;
 }
@@ -918,7 +918,7 @@ $("home").onclick = () => { game.menu(); $("home").blur(); };
 $("back").onclick = () => { game.menu(); $("back").blur(); };
 
 // Phones keep old tabs for days, and an old version can't always see a new one: update while on the menu.
-const BUILD = "6";
+const BUILD = "7";
 async function checkVersion() {
   if (!WEB || document.hidden || game.mode !== "menu" || inviting) return;
   try {
