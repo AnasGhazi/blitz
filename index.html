@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blitz</title>
+<meta name="claude:search" content="Blitz is a two-player arcade duel played live across two devices, such as a laptop and a phone. Red and blue squares charge up shots that fly off one screen and arrive on the other. Black starfield, pixel lettering, keyboard and touch controls, and a practice bot.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@500;700&display=swap">
+<style>
+:root{color-scheme:dark;--red:#e62937;--blue:#0079f1;--yellow:#fdf900;--ink:#f5f5f5}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;background:#000}
+body{position:fixed;inset:0;color:var(--ink);font:500 17px/1.4 "Pixelify Sans",ui-monospace,monospace;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block}
+.screen{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:16px;text-align:center;pointer-events:none;overflow-y:auto}
+.screen>*{pointer-events:auto;flex:none}
+[hidden]{display:none!important}
+h1{margin:0;font-size:clamp(52px,min(12vw,24vh),150px);line-height:.95;font-weight:700}
+h2{margin:0;font-size:clamp(34px,min(9vw,15vh),84px);line-height:1;font-weight:700}
+p{margin:0;max-width:34em;text-wrap:balance}
+button{font:inherit;font-size:20px;color:#fff;background:#2b2b2b;border:0;min-height:48px;padding:8px 22px;cursor:pointer;touch-action:manipulation}
+button:hover{filter:brightness(1.2)}button:active{transform:translateY(2px)}
+button:focus-visible{outline:3px solid var(--yellow);outline-offset:3px}
+button.go{background:var(--red);font-size:26px;min-height:60px;padding:10px 44px}
+.row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+#keys{font-size:16px;color:#cfcfcf}
+#qr{width:min(150px,34vh);background:#fff;padding:8px;line-height:0}#qr svg{width:100%;height:auto}
+#wait .card,#over .card{background:#000d;padding:18px 22px;position:relative;display:flex;flex-direction:column;align-items:center;gap:12px;max-width:100%}
+#top{position:absolute;top:8px;right:8px;display:flex;gap:6px}
+#top button{font-size:15px;min-height:44px;padding:4px 12px;background:#2b2b2bcc}
+body.playing:not(.portrait) #top{flex-direction:column;width:98px}body.playing.leftside:not(.portrait) #top{right:auto;left:8px}body.playing:not(.portrait) #top button{padding:4px 6px}
+input{font:inherit;font-size:20px;width:7.5em;min-height:48px;padding:4px 12px;background:#fff;color:#000;border:0;text-transform:uppercase;user-select:text;-webkit-user-select:text}input:focus-visible{outline:3px solid var(--yellow);outline-offset:3px}
+#toast{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:#fff;color:#000;padding:8px 16px;pointer-events:none;max-width:92vw;text-align:center}
+@media(max-height:430px){.screen{gap:8px;padding:8px}#wait .card,#over .card{padding:10px 16px;gap:8px}#wait .card:has(#qr:not([hidden])){display:grid;grid-template-columns:auto auto;column-gap:22px}#qr{grid-row:1/6}button.go{min-height:50px;font-size:22px}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<section class="screen" id="menu">
+  <h1>BLITZ</h1>
+  <p>Open this page on two devices and press Play on both. Your shots leave one screen and land on the other.</p>
+  <button class="go" id="play">Play</button>
+  <p id="keys"></p>
+</section>
+
+<section class="screen" id="wait" hidden>
+  <div class="card">
+    <div id="qr" hidden></div>
+    <h2 id="waitTitle">Player 2?</h2>
+    <p id="waitText"></p>
+    <div class="row" id="others"></div>
+    <form class="row" id="join" hidden><input id="code" aria-label="Code from the other device" placeholder="Other code" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false"><button>Join</button></form>
+    <div class="row"><button id="copy" hidden>Copy link</button><button id="bot">Practice while you wait</button></div>
+  </div>
+</section>
+
+<section class="screen" id="over" hidden>
+  <div class="card">
+    <h2 id="result"></h2>
+    <p id="score"></p>
+    <button class="go" id="again">Rematch</button>
+  </div>
+</section>
+
+<div id="top"><button id="full" hidden>Full screen</button><button id="mute" aria-pressed="false">Sound on</button><button id="swap" hidden>Swap sides</button><button id="leave" hidden>Leave</button></div>
+<div id="toast" role="status" hidden></div>
+
+<template id="qr-claude"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 33 33" shape-rendering="crispEdges"><path fill="#ffffff" d="M0 0h33v33H0z"/><path stroke="#000000" d="M0 0.5h7m1 0h1m1 0h2m1 0h2m2 0h2m2 0h2m3 0h7M0 1.5h1m5 0h1m1 0h2m1 0h1m1 0h2m1 0h1m1 0h5m1 0h1m1 0h1m5 0h1M0 2.5h1m1 0h3m1 0h1m1 0h2m1 0h1m1 0h2m4 0h3m4 0h1m1 0h3m1 0h1M0 3.5h1m1 0h3m1 0h1m2 0h4m1 0h1m1 0h1m1 0h1m1 0h3m3 0h1m1 0h3m1 0h1M0 4.5h1m1 0h3m1 0h1m1 0h2m3 0h1m1 0h2m4 0h3m2 0h1m1 0h3m1 0h1M0 5.5h1m5 0h1m2 0h3m3 0h5m3 0h2m1 0h1m5 0h1M0 6.5h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7M11 7.5h1m1 0h1m1 0h2m5 0h3M0 8.5h1m2 0h6m1 0h2m2 0h1m2 0h1m2 0h1m1 0h1m1 0h2m2 0h1m1 0h3M0 9.5h2m2 0h1m5 0h1m1 0h2m1 0h5m2 0h2m4 0h4M0 10.5h3m3 0h1m1 0h2m3 0h1m1 0h1m4 0h2m1 0h1m4 0h3m1 0h1M1 11.5h3m4 0h1m4 0h1m2 0h1m1 0h2m3 0h1m2 0h2m2 0h3M3 12.5h2m1 0h5m2 0h1m3 0h1m1 0h1m1 0h1m1 0h1m2 0h3m2 0h2M0 13.5h1m1 0h1m1 0h1m7 0h3m3 0h6m1 0h1m1 0h1m1 0h2M0 14.5h4m1 0h2m3 0h2m1 0h3m1 0h1m1 0h2m5 0h1m1 0h3M1 15.5h2m1 0h2m1 0h2m2 0h2m3 0h1m1 0h1m1 0h1m1 0h2m1 0h1m4 0h1m1 0h1M2 16.5h8m5 0h1m6 0h2m1 0h4M3 17.5h1m1 0h1m1 0h2m1 0h2m1 0h1m3 0h4m1 0h1m3 0h1m1 0h1m1 0h2M0 18.5h3m3 0h1m6 0h1m1 0h1m1 0h3m3 0h1m2 0h2m1 0h2m1 0h1M0 19.5h1m1 0h2m4 0h2m1 0h2m1 0h3m2 0h2m3 0h2m2 0h4M3 20.5h4m1 0h1m1 0h1m5 0h1m1 0h2m1 0h1m2 0h1m4 0h1m1 0h1M0 21.5h2m1 0h1m1 0h1m2 0h1m1 0h1m1 0h1m9 0h2m1 0h1m1 0h4M0 22.5h1m1 0h2m2 0h1m3 0h1m1 0h3m2 0h5m1 0h2m1 0h4m1 0h2M0 23.5h1m1 0h2m1 0h1m2 0h1m4 0h1m1 0h1m1 0h1m1 0h2m3 0h4m2 0h2M0 24.5h5m1 0h1m2 0h1m2 0h1m3 0h1m3 0h1m3 0h9M8 25.5h1m2 0h3m1 0h1m1 0h2m2 0h1m2 0h1m3 0h1m1 0h1m1 0h1M0 26.5h7m1 0h2m2 0h6m1 0h3m1 0h2m1 0h1m1 0h1m1 0h1M0 27.5h1m5 0h1m1 0h2m3 0h2m2 0h3m3 0h2m3 0h3m1 0h1M0 28.5h1m1 0h3m1 0h1m1 0h3m1 0h6m1 0h2m1 0h7m2 0h2M0 29.5h1m1 0h3m1 0h1m1 0h1m2 0h4m1 0h3m2 0h1m1 0h3m1 0h1m3 0h2M0 30.5h1m1 0h3m1 0h1m3 0h1m1 0h1m1 0h2m2 0h2m1 0h2m2 0h1m1 0h3m1 0h2M0 31.5h1m5 0h1m2 0h1m1 0h3m5 0h2m1 0h1m2 0h8M0 32.5h7m1 0h1m1 0h2m2 0h2m1 0h1m4 0h3m2 0h2"/></svg></template>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const TOUCH = matchMedia("(pointer:coarse)").matches;
+const DEVICE = (u => /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) || (/Mac/.test(u) && navigator.maxTouchPoints > 1) ? "iPad" :
+  /Android/.test(u) ? "Android" : /Mac/.test(u) ? "Mac" : /Windows/.test(u) ? "Windows PC" : "computer")(navigator.userAgent);
+
+/* ---------- Rules. Everything is in arena units, identical on every screen. ----------
+   Each player simulates only their own arena, always as if they were on the left and
+   shooting right; the right-hand player is mirrored when drawn. */
+const W = 1440, H = 1080, TOP = 110, SIZE = 100, SPEED = 620, COOLDOWN = 0.45;
+const MID = 0.75, MAX = 2;                       // seconds of charge, as in the original
+const SHOTS = [
+  { size: 50, speed: 700, dmg: 15 },
+  { size: 100, speed: 1500, dmg: 40 },
+  { size: 200, speed: 1900, dmg: 115 },
+];
+let shotId = Date.now();                         // only ever goes up, even across matches
+
+class Arena {
+  constructor() { this.reset(); }
+  reset() {
+    Object.assign(this, { x: 300, y: 540, vx: 0, vy: 0, hp: 100, charge: 0, held: false, cool: 0,
+      mine: [], foe: [], queue: [], hurt: 0, events: [] });
+  }
+  level() { return this.charge >= MAX ? 3 : this.charge >= MID ? 2 : this.held ? 1 : 0; }
+  // in: {x, y, fire}. canFire is false during the countdown.
+  step(dt, input, canFire) {
+    const k = 1 - Math.exp(-dt * 22);            // quick ramp so movement is neither jerky nor floaty
+    this.vx += (input.x * SPEED - this.vx) * k;
+    this.vy += (input.y * SPEED - this.vy) * k;
+    this.x = clamp(this.x + this.vx * dt, 0, W - SIZE);
+    this.y = clamp(this.y + this.vy * dt, TOP, H - SIZE - 10);
+    this.cool = Math.max(0, this.cool - dt);
+    this.hurt = Math.max(0, this.hurt - dt);
+
+    if (canFire && input.fire) {
+      if (!this.held) { this.held = true; this.events.push({ t: "charge" }); }
+      const was = this.level();
+      this.charge += dt;
+      if (this.level() > was) this.events.push({ t: "level", n: this.level() });
+    } else if (this.held && !canFire) { this.held = false; this.charge = 0; }
+    else if (this.held && this.cool === 0) this.fire();   // a release during cooldown waits, it is never lost
+
+    for (const b of this.mine) b.x += SHOTS[b.k].speed * dt;
+    this.mine = this.mine.filter(b => b.x < W);
+
+    for (const q of this.queue) q.in -= dt;
+    for (const q of this.queue) if (q.in <= 0) this.foe.push({ k: q.k, x: W, y: q.y });
+    this.queue = this.queue.filter(q => q.in > 0);
+    for (const b of this.foe) {
+      const s = SHOTS[b.k];
+      b.x -= s.speed * dt;
+      if (this.hp > 0 && b.x < this.x + SIZE && b.x + s.size > this.x && b.y < this.y + SIZE && b.y + s.size > this.y) {
+        b.x = -999; this.hp = Math.max(0, this.hp - s.dmg); this.hurt = 0.35;
+        this.events.push({ t: "hurt", dmg: s.dmg });
+      }
+    }
+    this.foe = this.foe.filter(b => b.x > -SHOTS[b.k].size);
+  }
+  fire() {
+    const k = Math.max(0, this.level() - 1), s = SHOTS[k];
+    const b = { k, x: this.x + SIZE, y: Math.round(this.y + SIZE / 2 - s.size / 2) };
+    this.mine.push(b);
+    this.held = false; this.charge = 0; this.cool = COOLDOWN;
+    // "in" is how long until the front of the shot reaches the shared edge. The other
+    // device is told at the moment of firing, so that travel time hides network delay.
+    this.events.push({ t: "shot", id: ++shotId, k, y: b.y, in: Math.max(0, (W - b.x - s.size) / s.speed) });
+  }
+  receive(shot, late) { this.queue.push({ k: shot.k, y: shot.y, in: Math.max(0, shot.in - late) }); }
+}
+
+/* ---------- Practice bot: plays its own Arena with the same rules ---------- */
+class Bot {
+  constructor() { this.a = new Arena(); this.goal = 540; this.gx = 300; this.think = 0; this.hold = 1; }
+  input(foeY, dt) {
+    const a = this.a, mid = a.y + SIZE / 2;
+    if ((this.think -= dt) <= 0) {
+      this.think = 0.3 + Math.random() * 0.5;
+      this.goal = foeY + SIZE / 2 + (Math.random() - 0.5) * 320;
+      this.gx = 150 + Math.random() * 450;
+    }
+    let goal = this.goal;
+    for (const b of a.foe) {
+      const s = SHOTS[b.k].size, c = b.y + s / 2;
+      if (b.x > a.x && b.x < a.x + 850 && Math.abs(c - mid) < s / 2 + SIZE / 2 + 15)
+        goal = (mid >= c && c < H - 260) || c < TOP + 200 ? c + 260 : c - 260;
+    }
+    let fire = true;
+    if (a.held && a.charge >= this.hold && Math.abs(foeY - a.y) < 130) {
+      fire = false; const r = Math.random(); this.hold = r < 0.5 ? 0.15 : r < 0.88 ? 0.85 : 2.05;
+    }
+    return { x: clamp((this.gx - a.x) / 90, -0.6, 0.6), y: clamp((goal - mid) / 60, -0.8, 0.8), fire };
+  }
+}
+
+/* ---------- Sound ---------- */
+const Snd = {
+  ctx: null, buf: {}, muted: false, loop: null, music: null,
+  files: { s0: "Bossball.mp3", s1: "Gun.mp3", s2: "fire1.mp3", hurt: "Hurt.mp3", charge: "loop.wav" },
+  unlock() {                                     // must run inside a tap or key press
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC(); this.out = this.ctx.createGain(); this.out.connect(this.ctx.destination);
+      this.out.gain.value = this.muted ? 0 : 1;
+      for (const [k, f] of Object.entries(this.files))
+        fetch("audio/" + f).then(r => r.arrayBuffer()).then(b => this.ctx.decodeAudioData(b)).then(b => this.buf[k] = b).catch(() => {});
+      this.music = new Audio(); this.music.loop = true; this.music.volume = 0.45;
+    }
+    if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
+    if (this.track && this.music.paused) this.music.play().catch(() => {});
+  },
+  tune(f) {
+    if (!this.music || this.track === f) return;
+    this.track = f; this.music.src = "audio/" + f; this.music.muted = this.muted; this.music.play().catch(() => {});
+  },
+  play(k, vol = 0.8, rate = 1, loop = false) {
+    if (!this.buf[k]) return null;
+    const s = this.ctx.createBufferSource(), g = this.ctx.createGain();
+    s.buffer = this.buf[k]; s.loop = loop; s.playbackRate.value = rate; g.gain.value = vol;
+    s.connect(g).connect(this.out); s.start(); return s;
+  },
+  charge(on) {
+    if (on && !this.loop) this.loop = this.play("charge", 0.7, 1, true);
+    if (!on && this.loop) { this.loop.stop(); this.loop = null; }
+  },
+  setMuted(m) { this.muted = m; if (this.out) this.out.gain.value = m ? 0 : 1; if (this.music) this.music.muted = m; },
+};
+
+/* ---------- Network: everything travels as "presence", i.e. the full current state.
+   A dropped update is repaired by the next one, and each update repeats recent shots. ---------- */
+let room = null, roomFailed = false;
+const Net = {
+  me: null, peers: [], want: null, ready: false, last: "", lastAt: 0,
+  read() { if (room) { this.peers = room.peers(); const s = this.peers.find(p => p.sameTab); if (s) this.me = s; } },
+  peer(id) { return this.peers.find(p => p.peer === id); },
+  send(now, force) {
+    if (!room || (!force && now - this.lastAt < 40)) return;
+    const s = { d: DEVICE, t: TOUCH, rdy: this.ready, w: this.want, a: document.hidden, m: game.mode === "match" ? game.wire(now) : null };
+    const j = JSON.stringify(s);
+    if (j === this.last) return;
+    this.last = j; this.lastAt = now;
+    room.presence(s).catch(() => {});
+  },
+};
+const WEB = window.top === window && !(window.claude && claude.use);   // on its own website there is no built-in relay
+(async () => {
+  if (WEB) { room = await p2pRoom(); return; }
+  try { room = window.claude && claude.use ? await claude.use("room") : null; } catch { room = null; }
+  if (!room) { roomFailed = true; return; }
+  room.onPeers(() => {}, () => { room = null; roomFailed = true; });
+})();
+
+/* Website version: a direct WebRTC link between two browsers, with the same calls as the relay.
+   Both devices open the same #CODE. Whoever claims that name at the PeerJS broker first hosts, the
+   other dials it; after any failure both simply try again, so it does not matter who reloads. */
+const Link = { code: "", status: "Getting a code" };
+const cleanCode = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
+async function p2pRoom() {
+  const load = src => new Promise((ok, no) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = no; document.head.append(s); });
+  try { await Promise.all([load("peerjs.min.js"), load("qrcode.js")]); } catch { roomFailed = true; return null; }
+  const id = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, "0")).join("");
+  const mk = (peer, presence) => ({ peer, presence, kind: "viewer", isMe: true, sameTab: peer === id });
+  let mine = {}, other = null, list = [mk(id, {})], seq = 0, seen = 0, heard = 0, peer = null, conn = null, run = 0, timer = 0;
+  const refresh = () => { list = other ? [mk(id, mine), other] : [mk(id, mine)]; };
+  const send = () => { if (conn && conn.open) conn.send({ id, n: ++seq, s: mine }); };
+  const drop = () => { if (conn) { const c = conn; conn = null; try { c.close(); } catch {} } other = null; seen = 0; refresh(); };
+  const retry = (n, ms) => { if (n !== run) return; clearTimeout(timer); timer = setTimeout(() => n === run && connect(), ms); };
+  function adopt(c, n) {
+    c.on("open", () => { if (n !== run) return; if (conn && conn !== c && conn.open) { c.send({ full: 1 }); setTimeout(() => c.close(), 500); return; } conn = c; heard = Date.now(); send(); });
+    c.on("data", m => {
+      if (n !== run || !m) return;
+      if (m.full) { Link.status = "That game already has two players"; drop(); return retry(n, 5000); }
+      if (c !== conn || typeof m.id !== "string" || !m.s || typeof m.s !== "object") return;
+      heard = Date.now();
+      if (other && other.peer === m.id && m.n <= seen) return;      // late packet, newer state already in
+      seen = m.n; other = mk(m.id, m.s); refresh();
+    });
+    const end = () => { if (n === run && c === conn) { drop(); if (!hosting) retry(n, 800); } };
+    c.on("close", end); c.on("error", end);
+  }
+  let hosting = false;
+  const make = pid => new Peer(pid, Object.assign({ debug: 0 }, window.BLITZ_BROKER));
+  function connect() {
+    const n = ++run, name = "blitz-duel-" + Link.code; clearTimeout(timer); drop(); if (peer) peer.destroy();
+    hosting = true; Link.status = "Connecting"; peer = make(name);
+    peer.on("open", () => { if (n === run) Link.status = ""; });
+    peer.on("connection", c => adopt(c, n));
+    peer.on("disconnected", () => { if (n === run && hosting && !peer.destroyed) setTimeout(() => { if (n === run && peer.disconnected && !peer.destroyed) peer.reconnect(); }, 2000); });
+    peer.on("error", e => {
+      if (n !== run) return;
+      if (e.type === "unavailable-id") {                            // someone is already hosting: dial them
+        peer.destroy(); hosting = false; peer = make(undefined);
+        peer.on("open", () => { if (n !== run) return; Link.status = "Joining"; adopt(peer.connect(name, { serialization: "json", reliable: false }), n);
+          timer = setTimeout(() => { if (n === run && !conn) connect(); }, 9000); });
+        peer.on("error", () => { if (n === run && !conn) retry(n, 1500); });
+      } else if (!(conn && conn.open)) { Link.status = "Can't reach the matchmaking service, retrying"; retry(n, 3000); }
+    });
+  }
+  setInterval(() => {
+    send();
+    if (conn && Date.now() - heard > (other && other.presence.a ? 60000 : 5000)) { drop(); if (!hosting) retry(run, 0); }
+  }, 500);
+  Link.use = code => {
+    Link.code = cleanCode(code) || [...crypto.getRandomValues(new Uint8Array(4))].map(b => "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[b % 31]).join("");
+    history.replaceState(null, "", "#" + Link.code);
+    Link.url = location.href; const q = qrcode(0, "M"); q.addData(Link.url); q.make();
+    $("qr").innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+    connect();
+  };
+  addEventListener("hashchange", () => { if (cleanCode(location.hash) !== Link.code) Link.use(location.hash); });
+  addEventListener("pagehide", () => { ++run; if (peer) peer.destroy(); });
+  addEventListener("pageshow", e => { if (e.persisted) connect(); });
+  Link.use(location.hash);
+  return { peers: () => list, connected: () => true, presence: async p => { mine = { ...mine, ...p }; refresh(); send(); } };
+}
+
+const validShot = s => s && Number.isFinite(s.id) && SHOTS[s.k] && Number.isFinite(s.y) && Number.isFinite(s.in);
+
+/* ---------- Game ---------- */
+const me = new Arena();
+const foe = { hp: 100, r: 0, away: false, sw: 0 };
+const game = {
+  mode: "menu",                                  // menu | wait | practice | match
+  round: 0, goAt: 0, wins: [0, 0], counted: null, swaps: 0, bot: null,
+  oppId: null, oppSeen: null, oppAt: 0, oppBase: false, lastShot: 0, sent: [], rtt: 0, pauseText: "", overAt: 0,
+
+  start(mode, oppId) {
+    this.mode = mode; this.oppId = oppId || null; this.wins = [0, 0]; this.swaps = 0;
+    this.bot = mode === "practice" ? new Bot() : null;
+    this.oppSeen = null; this.oppAt = performance.now(); this.lastShot = 0; this.rtt = 0; this.sent = [];
+    Object.assign(foe, { r: 0, sw: 0, away: false });
+    this.newRound(1); Snd.tune("GameplayBgm.mp3"); ui();
+  },
+  newRound(r) {
+    this.commit();
+    this.round = r; this.goAt = performance.now() + 3000 - this.rtt / 2; this.overAt = 0;
+    me.reset(); foe.hp = 100;
+    if (this.bot) this.bot.a.reset();
+    fx.length = 0; Snd.charge(false); ui();
+  },
+  outcome() {                                    // both devices work this out from the same two numbers
+    if (me.hp > 0 && foe.hp > 0) return null;
+    return me.hp > 0 ? "win" : foe.hp > 0 ? "lose" : "draw";
+  },
+  commit() { const o = this.overAt && this.outcome(); if (o === "win") this.wins[0]++; if (o === "lose") this.wins[1]++; },
+  score() { const o = this.overAt && this.outcome(); return [this.wins[0] + (o === "win"), this.wins[1] + (o === "lose")]; },
+  left() {                                       // which side am I on? computers start left, phones right
+    let l = true;
+    if (this.mode === "match" && Net.me) {
+      const o = Net.peer(this.oppId), ot = !!(o && o.presence.t);
+      l = ot === TOUCH ? Net.me.peer < this.oppId : !TOUCH;
+    }
+    return ((this.swaps + foe.sw) % 2 === 0) === l;
+  },
+  wire(now) {
+    const m = { r: this.round, hp: me.hp, s: this.sent, sw: this.swaps, p: Math.round(now) };
+    if (this.oppSeen) { m.e = this.oppSeen.p; m.h = Math.round(now - this.oppAt); }
+    return m;
+  },
+  quit(toMenu, why) {
+    this.mode = toMenu ? "menu" : "wait"; Net.want = null; Net.ready = !toMenu; this.oppId = null; this.bot = null;
+    this.pauseText = ""; Snd.charge(false); Snd.tune("MainMenuBgm.mp3"); if (why) toast(why); ui();
+    Net.send(performance.now(), true);
+  },
+
+  pair() {                                       // match my own devices automatically, others by challenge
+    if (!Net.me) return;
+    const id = Net.me.peer, usable = p => p.kind === "viewer" && p.presence.rdy && !p.presence.a;
+    if (this.pick && !usable(Net.peer(this.pick) || { presence: {} })) this.pick = null;
+    if (this.pick) Net.want = this.pick;
+    else {
+      const mine = Net.peers.filter(p => p.sameTab || (p.isMe && usable(p) && (!p.presence.m || p.presence.w === id))).sort((a, b) => a.peer < b.peer ? -1 : 1);
+      const partner = mine[mine.findIndex(p => p.sameTab) ^ 1];
+      Net.want = partner ? partner.peer : null;
+    }
+    const o = Net.want && Net.peer(Net.want);
+    if (o && o.presence.w === id) { this.pick = null; this.start("match", o.peer); toast("Connected to " + (o.isMe && !WEB ? "your " : "") + device(o)); }
+  },
+  sync(now) {                                    // take in the opponent's latest state
+    const o = Net.peer(this.oppId);
+    this.pauseText = "";
+    if (!o || !room || !room.connected()) {
+      if (!this.goneAt) this.goneAt = now;
+      if (now - this.goneAt > 700) this.pauseText = "Reconnecting";
+      if (now - this.goneAt > 8000) this.quit(false, "Your opponent disconnected");
+      return;
+    }
+    this.goneAt = 0;
+    if (o.presence.w !== Net.me.peer) { if (now - this.startedSync > 1500) this.quit(false, "Your opponent left"); return; }
+    foe.away = !!o.presence.a;
+    if (foe.away) this.pauseText = "Paused: " + device(o) + " is in the background";
+    const m = o.presence.m;
+    if (!m || m === this.oppSeen || !Number.isFinite(m.r)) return;
+    this.oppSeen = m; this.oppAt = now;
+    if (Number.isFinite(m.e)) {
+      const rtt = now - m.e - (m.h || 0);
+      if (rtt >= 0 && rtt < 5000) this.rtt = this.rtt ? this.rtt + (rtt - this.rtt) * 0.1 : rtt;
+    }
+    foe.sw = m.sw | 0;
+    if (m.r > this.round) this.newRound(m.r);    // they pressed Rematch: follow
+    if (m.r !== this.round) return;
+    const hp = clamp(+m.hp || 0, 0, 100);
+    foe.hp = hp;
+    for (const s of Array.isArray(m.s) ? m.s : []) if (validShot(s) && s.id > this.lastShot && s.r === this.round) {
+      this.lastShot = s.id; me.receive(s, this.rtt / 2000);
+    }
+  },
+
+  tick(now, dt) {
+    Net.read();
+    if (this.mode === "wait" || this.mode === "practice") this.pair();
+    if (this.mode === "match") { if (!this.startedSync) this.startedSync = now; this.sync(now); } else this.startedSync = 0;
+    if (this.mode !== "match" && this.mode !== "practice") return;
+    if (this.pauseText) { this.wasPaused = true; Snd.charge(false); return; }
+    if (this.wasPaused) { this.wasPaused = false; if (!this.overAt) this.goAt = Math.max(this.goAt, now + 1500); }
+
+    const live = !this.overAt && now >= this.goAt, inp = readInput();
+    if (!this.left()) inp.x = -inp.x;
+    for (let left = dt; left > 1e-6; left -= 1 / 120) {
+      const h = Math.min(left, 1 / 120);
+      if (!this.overAt) me.step(h, inp, live);
+      if (this.bot && !this.overAt) {
+        const b = this.bot, i = b.input(me.y, h);
+        b.a.step(h, i, live);
+        foe.hp = b.a.hp;
+        for (const e of b.a.events) if (e.t === "shot") me.receive(e, 0);
+        b.a.events.length = 0;
+      }
+      for (const e of me.events) this.event(e);
+      me.events.length = 0;
+    }
+    Snd.charge(me.held && !this.overAt);
+    if (!this.overAt && this.outcome()) {
+      this.overAt = now; Snd.charge(false);
+      setTimeout(ui, 650);                       // long enough for a last-moment draw to arrive
+    }
+  },
+  event(e) {
+    if (e.t === "shot") {
+      Snd.play("s" + e.k, 0.8);
+      if (this.bot) this.bot.a.receive(e, 0);
+      else { this.sent = [...this.sent, { id: e.id, r: this.round, k: e.k, y: e.y, in: +e.in.toFixed(3) }].slice(-6); Net.send(performance.now(), true); }
+    }
+    if (e.t === "hurt") {
+      Snd.play("hurt", 1); shake = Math.min(30, 8 + e.dmg / 4);
+      burst(me.x + SIZE / 2, me.y + SIZE / 2, 10 + e.dmg / 4);
+      try { navigator.vibrate && navigator.vibrate(40 + e.dmg); } catch {}
+      if (this.mode === "match") Net.send(performance.now(), true);
+    }
+    if (e.t === "level") pulse = 1;
+  },
+  again() { if (this.overAt && performance.now() - this.overAt > 650 && !this.pauseText) { this.newRound(this.round + 1); if (this.mode === "match") Net.send(performance.now(), true); } },
+};
+const device = p => typeof p.presence.d === "string" ? p.presence.d.slice(0, 20) : "device";
+
+/* ---------- Input ---------- */
+const keys = new Set(), stick = { id: null, x: 0, y: 0, bx: 0, by: 0 }, trigger = { id: null };
+const RAD = 58;
+function readInput() {
+  let x = (keys.has("ArrowRight") || keys.has("KeyD")) - (keys.has("ArrowLeft") || keys.has("KeyA"));
+  let y = (keys.has("ArrowDown") || keys.has("KeyS")) - (keys.has("ArrowUp") || keys.has("KeyW"));
+  if (x && y) { x *= Math.SQRT1_2; y *= Math.SQRT1_2; }
+  if (stick.id !== null) {
+    const dx = (stick.x - stick.bx) / RAD, dy = (stick.y - stick.by) / RAD, l = Math.hypot(dx, dy);
+    if (l > 0.12) { const g = Math.min(1, (l - 0.12) / 0.6) / l; x = dx * g; y = dy * g; }
+  }
+  return { x, y, fire: keys.has("KeyX") || keys.has("Space") || trigger.id !== null };
+}
+const playing = () => game.mode === "match" || game.mode === "practice";
+addEventListener("keydown", e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (playing()) {
+    if (/^(Arrow|Space)/.test(e.code) && $("over").hidden) e.preventDefault();
+    if (e.code === "Enter" && !e.repeat && game.overAt) { e.preventDefault(); game.again(); }
+    if (e.code === "Escape" && !document.fullscreenElement) game.quit(true);
+  }
+  keys.add(e.code);
+});
+addEventListener("keyup", e => { keys.delete(e.code); if (e.key === "Meta") keys.clear(); });
+const letGo = () => { keys.clear(); stick.id = trigger.id = null; };
+addEventListener("blur", letGo);
+document.addEventListener("visibilitychange", () => { if (document.hidden) { letGo(); Snd.music && Snd.music.pause(); } else if (Snd.ctx) Snd.unlock(); Net.send(performance.now(), true); });
+const cv = $("c"), g = cv.getContext("2d");
+cv.addEventListener("pointerdown", e => {
+  if (e.pointerType === "mouse" || !playing()) return;
+  e.preventDefault(); Snd.unlock();
+  if (e.clientX < innerWidth / 2) { if (stick.id === null) Object.assign(stick, { id: e.pointerId, x: e.clientX, y: e.clientY, bx: e.clientX, by: e.clientY }); }
+  else if (trigger.id === null) trigger.id = e.pointerId;
+  try { cv.setPointerCapture(e.pointerId); } catch {}
+});
+cv.addEventListener("pointermove", e => {
+  if (e.pointerId !== stick.id) return;
+  stick.x = e.clientX; stick.y = e.clientY;
+  const dx = stick.x - stick.bx, dy = stick.y - stick.by, l = Math.hypot(dx, dy);
+  if (l > RAD) { stick.bx += dx * (1 - RAD / l); stick.by += dy * (1 - RAD / l); }   // base trails the thumb
+});
+for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) cv.addEventListener(t, e => {
+  if (e.pointerId === stick.id) stick.id = null;
+  if (e.pointerId === trigger.id) trigger.id = null;
+});
+for (const t of ["touchstart", "touchmove"]) cv.addEventListener(t, e => e.preventDefault(), { passive: false });
+document.addEventListener("contextmenu", e => e.preventDefault());
+
+/* ---------- Drawing ---------- */
+const RED = "#e62937", BLUE = "#0079f1", FONT = '"Pixelify Sans",ui-monospace,monospace';
+let vw = 0, vh = 0, dpr = 1, A = { x: 0, y: 0, s: 1 }, portrait = false, shake = 0, pulse = 0;
+const fx = [], stars = Array.from({ length: 34 }, () => ({ x: Math.random(), y: Math.random(), z: 0.3 + Math.random() * 0.7 }));
+function resize() {
+  vw = innerWidth; vh = innerHeight; dpr = Math.min(2, devicePixelRatio || 1);
+  cv.width = vw * dpr; cv.height = vh * dpr;
+  portrait = vh > vw * 1.05; document.body.classList.toggle("portrait", portrait);
+}
+addEventListener("resize", resize); resize();
+
+// The arena always touches the screen edge shared with the rival, so two devices side by side read as one field.
+function layout(left) {
+  const top = portrait ? 58 : 0, s = portrait ? Math.min(vw / W, (vh - top) * 0.62 / H) : Math.min((vw - 112) / W, vh / H);
+  A = { s, x: left ? vw - W * s : 0, y: portrait ? top : (vh - H * s) / 2 };
+}
+function burst(x, y, n) {
+  for (let i = 0; i < n; i++) { const a = Math.random() * 6.28, v = 150 + Math.random() * 500;
+    fx.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.5 }); }
+}
+function block(x, y, s, color, label) {
+  g.fillStyle = color; g.fillRect(x, y, s, s);
+  if (label !== undefined) text(label, x + s / 2, y + s / 2 + 2, s * 0.42, color === "#fff" ? "#000" : "#fff");
+}
+function text(t, x, y, size, color, align = "center") {
+  g.font = "700 " + size + "px " + FONT; g.textAlign = align; g.textBaseline = "middle"; g.fillStyle = color; g.fillText(t, x, y);
+}
+const flash = now => Math.floor(now / 33) % 2;
+
+function draw(now, dt) {
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#000"; g.fillRect(0, 0, vw, vh);
+  for (const s of stars) {
+    s.x -= dt * 0.09 * s.z; s.y += dt * 0.16 * s.z;
+    if (s.x < -0.05) s.x += 1.1; if (s.y > 1.05) { s.y = -0.05; s.x = Math.random() * 1.1; }
+    const z = 5 + 11 * s.z; g.fillStyle = `rgba(255,255,255,${(playing() ? 0.16 : 0.5) * s.z})`; g.fillRect(s.x * vw, s.y * vh, z, z);
+  }
+  if (!playing()) return poster(now);
+
+  layout(game.left()); document.body.classList.toggle("leftside", game.left());
+  const left = game.left(), mine = left ? RED : BLUE, theirs = left ? BLUE : RED;
+  const mx = (x, w) => left ? x : W - x - w;     // mirror for the right-hand player
+  shake = Math.max(0, shake - dt * 70); pulse = Math.max(0, pulse - dt * 4);
+  g.save();
+  g.translate(A.x + (Math.random() - 0.5) * shake * A.s, A.y + (Math.random() - 0.5) * shake * A.s); g.scale(A.s, A.s);
+  g.fillStyle = "#ffffff0d"; g.fillRect(0, 0, W, H);
+  g.save(); g.beginPath(); g.rect(0, 0, W, H); g.clip();
+
+  const shot = (b, color) => { const z = SHOTS[b.k].size, d = z * 0.16; g.fillStyle = color; g.fillRect(mx(b.x, z), b.y, z, z); g.fillStyle = "#ffffffd0"; g.fillRect(mx(b.x, z) + d * 1.7, b.y + d * 1.7, z - d * 3.4, z - d * 3.4); };
+  for (const b of me.mine) {
+    const z = SHOTS[b.k].size, t = SHOTS[b.k].speed * 0.07; g.globalAlpha = 0.3; g.fillStyle = mine; g.fillRect(mx(b.x - t, t), b.y + z * 0.15, t, z * 0.7); g.globalAlpha = 1; shot(b, mine);
+  }
+  for (const b of me.foe) {
+    const z = SHOTS[b.k].size, t = SHOTS[b.k].speed * 0.07; g.globalAlpha = 0.3; g.fillStyle = theirs; g.fillRect(mx(b.x + z, t), b.y + z * 0.15, t, z * 0.7); g.globalAlpha = 1; shot(b, theirs);
+  }
+
+  const px = mx(me.x, SIZE), lv = me.level();
+  if (lv && flash(now)) { const o = [0, 6, 12, 22][lv] + pulse * 14; g.fillStyle = ["", "#828282", "#f5f5f5", "#fdf900"][lv]; g.fillRect(px - o, me.y - o, SIZE + 2 * o, SIZE + 2 * o); }
+  const j = lv === 3 ? (Math.random() - 0.5) * 8 : 0;
+  if (me.hp > 0 || !game.overAt) block(px + j, me.y + j, SIZE, me.hurt > 0 && flash(now) ? "#fff" : mine, Math.ceil(me.hp));
+
+  for (const f of fx) {
+    f.life -= dt; f.x += f.vx * dt; f.y += f.vy * dt; g.globalAlpha = clamp(f.life * 2, 0, 1);
+    g.fillStyle = mine; g.fillRect(mx(f.x, 16), f.y, 16, 16);
+  }
+  g.globalAlpha = 1;
+  for (let i = fx.length; i--;) if (fx[i].life <= 0) fx.splice(i, 1);
+  g.restore();
+
+  // health and score
+  const bar = (onLeft, hp, color, label) => {
+    const w = 520, x = onLeft ? 24 : W - 24 - w, f = w * hp / 100;
+    g.fillStyle = "#333"; g.fillRect(x, 24, w, 40); g.fillStyle = color; g.fillRect(onLeft ? x : x + w - f, 24, f, 40);
+    text(hp + "", onLeft ? x + 14 : x + w - 14, 45, 36, "#fff", onLeft ? "left" : "right");
+    text(label, onLeft ? x + w - 12 : x + 12, 45, 32, "#fff", onLeft ? "right" : "left");
+  };
+  bar(left, Math.ceil(me.hp), mine, "You"); bar(!left, Math.ceil(foe.hp), theirs, game.bot ? "Bot" : "Rival");
+  const sc = game.score(); text(left ? sc[0] + " : " + sc[1] : sc[1] + " : " + sc[0], W / 2, 45, 64, "#fff");
+  if (game.mode === "match" && game.rtt) text(Math.round(game.rtt / 2) + " ms", W / 2, 96, 28, "#9a9a9a");
+
+  const wait = game.goAt - now;
+  if (game.pauseText) text(game.pauseText, W / 2, H / 2, 58, "#fff");
+  else if (!game.overAt && wait > 0) {
+    text(Math.ceil(wait / 1000) + "", W / 2, H / 2, 260, "#fff");
+    if (game.mode === "match") text("Put this screen on the " + (left ? "left" : "right"), W / 2, H / 2 + 190, 58, mine);
+  }
+  else if (!game.overAt && wait > -500) text("Go!", W / 2, H / 2, 260, "#fdf900");
+  g.restore();
+  if (TOUCH) controls(now, mine);
+}
+function controls(now, color) {
+  const cy = portrait ? Math.max(A.y + H * A.s + 100, vh - 150) : vh - 92, on = stick.id !== null;
+  const bx = on ? stick.bx : portrait ? 100 : 92, by = on ? stick.by : cy;
+  let kx = on ? stick.x : bx, ky = on ? stick.y : by;
+  g.fillStyle = "#ffffff1c"; g.fillRect(bx - RAD, by - RAD, RAD * 2, RAD * 2);
+  g.fillStyle = "#ffffff99"; g.fillRect(kx - 24, ky - 24, 48, 48);
+  const fx0 = vw - (portrait ? 100 : 92), r = 54, lv = me.level(), p = clamp(me.charge / MAX, 0, 1);
+  g.fillStyle = trigger.id !== null ? "#fff3" : "#ffffff1c"; g.fillRect(fx0 - r, cy - r, 2 * r, 2 * r);
+  g.fillStyle = lv === 3 ? "#fdf900" : lv === 2 ? "#f5f5f5" : color; g.fillRect(fx0 - r, cy + r - 2 * r * p, 2 * r, 2 * r * p);
+  text(lv === 3 ? "Let go!" : lv ? "Charging" : "Hold", fx0, cy, 22, lv === 3 || (lv === 2 && p > 0.5) ? "#000" : "#fff");
+}
+function poster(now) {
+  const s = Math.min(vh * 0.62, vw * (portrait ? 0.62 : 0.26)), b = Math.sin(now / 700) * 8;
+  if (portrait) { block(-s * 0.18, vh * 0.03 + b, s, RED); block(vw - s * 0.82, vh * 0.97 - s - b, s, BLUE); }
+  else { block(-s * 0.3, vh * 0.5 - s / 2 + b, s, RED); block(vw - s * 0.7, vh * 0.5 - s / 2 - b, s, BLUE); }
+  if (portrait) { g.fillStyle = "#000b"; g.fillRect(0, 0, vw, vh); }
+}
+
+/* ---------- Menus ---------- */
+let toastT = 0;
+function toast(t) { $("toast").textContent = t; $("toast").hidden = false; clearTimeout(toastT); toastT = setTimeout(() => $("toast").hidden = true, 2600); }
+function ui() {
+  document.body.classList.toggle("playing", playing());
+  $("menu").hidden = game.mode !== "menu"; $("wait").hidden = game.mode !== "wait";
+  $("leave").hidden = game.mode === "menu"; $("swap").hidden = game.mode !== "match"; $("full").hidden = !document.fullscreenEnabled || (TOUCH && playing());
+  $("over").hidden = !(playing() && game.overAt);
+  if (!$("over").hidden) {
+    const o = game.outcome(), s = game.score();
+    $("result").textContent = o === "win" ? "You win" : o === "lose" ? "You lose" : "Draw";
+    $("result").style.color = o === "win" ? "#00e430" : o === "lose" ? "#ff5a66" : "#fff";
+    $("score").textContent = "You " + s[0] + ", " + (game.bot ? "bot " : "rival ") + s[1] + (game.bot ? "" : ". Either device can start the rematch.");
+  }
+}
+let lobbyKey = "";
+function lobby() {
+  if (game.mode !== "wait") { lobbyKey = ""; return; }
+  const others = Net.peers.filter(p => !p.sameTab && p.kind === "viewer" && !p.isMe && p.presence.rdy && !p.presence.m);
+  const own = Net.peers.some(p => p.isMe && !p.sameTab);
+  const key = JSON.stringify([WEB && Link.code + Link.status, others.map(p => [p.peer, p.presence.w, device(p)]), own, game.pick, roomFailed, !!Net.me]);
+  if (key === lobbyKey) return; lobbyKey = key;
+  $("join").hidden = $("copy").hidden = !WEB || roomFailed || own;
+  $("waitTitle").textContent = own ? "Found your other device" : WEB ? "Code " + Link.code : "Player 2?";
+  $("waitText").textContent = roomFailed ? "This view can't connect to other players. Reload the page, or practice against the bot."
+    : WEB && Link.status && !own ? Link.status + "\u2026"
+    : WEB && !own ? "Scan this with the other device, or type the code there, then press Play on both."
+    : own ? "Press Play on it and the match starts by itself."
+    : "Scan the code or open this page on your other device, signed in to the same account, and press Play. The match starts by itself.";
+  $("qr").hidden = roomFailed || own || !$("qr").firstElementChild;
+  $("others").replaceChildren(...others.map(p => {
+    const b = document.createElement("button"), asks = Net.me && p.presence.w === Net.me.peer;
+    b.textContent = game.pick === p.peer ? "Waiting for " + device(p) : (asks ? "Accept challenge from " : "Challenge ") + device(p);
+    if (asks) b.style.background = BLUE;
+    b.onclick = () => { game.pick = game.pick === p.peer ? null : p.peer; };
+    return b;
+  }));
+}
+$("keys").textContent = TOUCH ? "Left thumb moves. Hold the right side to charge, let go to shoot." : "Arrow keys or WASD to move. Hold X or Space to charge, let go to shoot.";
+$("play").onclick = () => { Snd.unlock(); Snd.tune("MainMenuBgm.mp3"); game.mode = "wait"; Net.ready = true; ui(); };
+$("bot").onclick = () => { Snd.unlock(); game.start("practice"); $("bot").blur(); };
+$("join").onsubmit = e => { e.preventDefault(); const c = cleanCode($("code").value); $("code").blur(); $("code").value = ""; if (c.length === 4) Link.use(c); else toast("The code has 4 characters"); };
+$("copy").onclick = () => navigator.clipboard.writeText(Link.url).then(() => toast("Link copied"), () => toast(Link.url));
+$("again").onclick = () => { game.again(); $("again").blur(); };
+$("swap").onclick = () => { game.swaps++; Net.send(performance.now(), true); $("swap").blur(); };
+$("leave").onclick = () => { game.quit(true); $("leave").blur(); };
+$("mute").onclick = () => { Snd.setMuted(!Snd.muted); $("mute").textContent = Snd.muted ? "Sound off" : "Sound on"; $("mute").setAttribute("aria-pressed", Snd.muted); $("mute").blur(); };
+$("full").onclick = () => { document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}); $("full").blur(); };
+
+let prev = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  now = performance.now();
+  const dt = clamp((now - prev) / 1000, 0, 0.1); prev = now;
+  game.tick(now, dt); lobby(); Net.send(now); draw(now, dt);
+}
+if (!WEB) { const s = $("qr-claude"); if (s) $("qr").append(s.content); }
+ui(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
