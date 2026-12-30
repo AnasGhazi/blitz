@@ -10,8 +10,15 @@ A two-player duel played across two screens. Shots leave one screen and land on 
 
 ## How it works
 
-A static site with no build step: `index.html`, `audio/`, and two bundled MIT-licensed libraries, [PeerJS](https://peerjs.com) and [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator).
+`index.html`, `audio/` and two bundled MIT-licensed libraries, [PeerJS](https://peerjs.com) and [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator). No build step. `api/ws.js` is a small WebSocket relay that runs as a Vercel Function.
 
-Everyone who has the site open joins one lobby. One player's browser acts as its hub and the rest connect to it over WebRTC; if it leaves, another takes over. Two players in a match also connect directly. PeerJS's free public server only introduces the browsers.
+Everyone who has the site open joins one lobby, over two routes at once:
 
-Players start automatically only with devices recognised as nearby: the connection runs inside the local network, both share a public address (looked up with Google's and Cloudflare's STUN servers, or ipify.org), or they have played before. Anyone else has to be challenged and accept.
+1. **The relay.** Works anywhere the page itself loads, including between two phones that can't reach each other directly. It keeps the current players in memory and stores nothing.
+2. **Browser to browser.** One player's browser acts as the hub and the rest connect to it over WebRTC. Two players in a match also connect directly. PeerJS's free public server introduces them. This is faster when it works and covers for the relay.
+
+Players start automatically only with devices recognised as nearby: same public address, a connection inside the local network, or having played before. Anyone else has to be challenged and accept.
+
+Only one of the devices playing together plays the music (a computer if there is one). *Music on/off* is on the menu.
+
+**Releasing:** change `BUILD` in `index.html` and `build` in `version.json` to the same new value, so that tabs left open on phones update themselves.

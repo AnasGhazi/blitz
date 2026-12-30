@@ -31,6 +31,7 @@ button.yes{background:var(--blue)}
 #players{list-style:none;margin:0;padding:0;display:grid;gap:8px;width:min(440px,100%)}
 #players li{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#1c1c1cee;padding:6px 6px 6px 16px;text-align:left;min-height:56px}
 #players button{font-size:22px;min-height:44px;padding:4px 16px}
+#net{position:absolute;right:12px;bottom:8px;font-size:18px!important;color:#9a9a9a}#net::before{content:"";display:inline-block;width:10px;height:10px;margin-right:7px;background:#e6a100}#net.on::before{background:#00e430}
 #keys{font-size:20px;color:#cfcfcf}
 .card{background:#000d;padding:18px 26px;display:flex;flex-direction:column;align-items:center;gap:12px;max-width:100%}
 #qr{width:170px;background:#fff;padding:8px;line-height:0}#qr svg{width:100%;height:auto}
@@ -51,8 +52,9 @@ button.yes{background:var(--blue)}
   <button class="go" id="play">Play</button>
   <p id="status" role="status"></p>
   <ul id="players"></ul>
-  <div class="row" id="small"><button id="name"></button><button id="bot">Practice</button><button id="inviteBtn" hidden>Invite</button></div>
+  <div class="row" id="small"><button id="name"></button><button id="bot">Practice</button><button id="inviteBtn" hidden>Invite</button><button id="musicBtn"></button></div>
   <p id="keys"></p>
+  <p id="net"></p>
 </section>
 
 <section class="screen" id="invite" hidden>
@@ -196,14 +198,26 @@ const Snd = {
       this.out.gain.value = this.muted ? 0 : 1;
       for (const [k, f] of Object.entries(this.files))
         fetch("audio/" + f).then(r => r.arrayBuffer()).then(b => this.ctx.decodeAudioData(b)).then(b => this.buf[k] = b).catch(() => {});
-      this.music = new Audio(); this.music.loop = true; this.music.volume = 0.45;
+      // Through the mixer, because iPhones ignore an audio element's own volume and would play at full blast.
+      this.music = new Audio(); this.music.loop = true; this.tuneGain = this.ctx.createGain(); 
+      this.ctx.createMediaElementSource(this.music).connect(this.tuneGain).connect(this.out);
     }
     if (this.ctx.state !== "running") this.ctx.resume().catch(() => {});
-    if (this.track && this.music.paused) this.music.play().catch(() => {});
+    // iPhones only let music start inside a tap. So start it silently now, in case this device takes over the music later.
+    if (!this.primed) {
+      if (!this.track) this.tune("MainMenuBgm.mp3");
+      this.tuneGain.gain.value = 0; this.music.play().then(() => this.primed = true, () => {});
+    }
+    this.lead = null;
   },
   tune(f) {
     if (!this.music || this.track === f) return;
-    this.track = f; this.music.src = "audio/" + f; this.music.muted = this.muted; this.music.play().catch(() => {});
+    this.track = f; this.music.src = "audio/" + f; this.lead = null;
+  },
+  // Only one of the devices near each other plays the music; every device keeps its own effects.
+  conduct(lead) {
+    if (!this.music || !this.track || lead === this.lead) return;
+    this.lead = lead; this.tuneGain.gain.value = lead ? 0.35 : 0; if (lead) this.music.play().catch(() => {}); else this.music.pause();
   },
   play(k, vol = 0.8, rate = 1, loop = false) {
     if (!this.buf[k]) return null;
@@ -215,7 +229,7 @@ const Snd = {
     if (on && !this.loop) this.loop = this.play("charge", 0.7, 1, true);
     if (!on && this.loop) { this.loop.stop(); this.loop = null; }
   },
-  setMuted(m) { this.muted = m; if (this.out) this.out.gain.value = m ? 0 : 1; if (this.music) this.music.muted = m; },
+  setMuted(m) { this.muted = m; if (this.out) this.out.gain.value = m ? 0 : 1; },
 };
 
 /* ---------- Network: everything travels as "presence", i.e. the full current state.
@@ -232,6 +246,13 @@ try { deviceId = localStorage.getItem("blitz-id") || ""; known = JSON.parse(loca
 if (!Array.isArray(known)) known = [];
 if (!/^[0-9a-f]{16}$/.test(deviceId)) { deviceId = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, "0")).join(""); try { localStorage.setItem("blitz-id", deviceId); } catch {} }
 const remember = i => { if (typeof i !== "string" || !/^[0-9a-f]{16}$/.test(i) || known.includes(i)) return; known = [...known, i].slice(-50); try { localStorage.setItem("blitz-known", JSON.stringify(known)); } catch {} };
+let musicOn = true; try { musicOn = localStorage.getItem("blitz-music") !== "off"; } catch {}
+function leadsMusic() {                          // a computer before a phone, then whoever sorts first
+  if (!musicOn || document.hidden || !Net.me) return musicOn && !document.hidden;
+  const rank = (touch, id) => (touch ? "1" : "0") + id, mine = rank(TOUCH, Net.me.peer);
+  const with_ = game.mode === "match" ? Net.others.filter(p => p.peer === game.oppId) : Net.others.filter(p => p.presence.st !== "match");
+  return !with_.some(p => p.presence.mu && !p.presence.a && near(p) && rank(p.presence.t, p.peer) < mine);
+}
 const TEST = window.BLITZ_TEST || {};            // only set by automated tests
 const WEB = window.top === window && !(window.claude && claude.use);   // on its own website there is no built-in relay
 const Net = {
@@ -244,7 +265,7 @@ const Net = {
   peer(id) { return this.others.find(p => p.peer === id); },
   send(now, force) {
     if (!room || (!force && now - this.lastAt < 40)) return;
-    const s = { n: myName, i: deviceId, d: DEVICE, t: TOUCH, k: Link.keys, nh: Link.nearHub, st: game.mode, w: this.want, a: document.hidden, m: game.mode === "match" ? game.wire(now) : null };
+    const s = { n: myName, i: deviceId, d: DEVICE, t: TOUCH, k: Link.keys, nh: Link.nearHub, mu: musicOn && !!Snd.ctx, st: game.mode, w: this.want, a: document.hidden, m: game.mode === "match" ? game.wire(now) : null };
     const j = JSON.stringify(s);
     if (j === this.last) return;
     this.last = j; this.lastAt = now;
@@ -258,22 +279,27 @@ const Net = {
   room.onPeers(() => {}, () => { room = null; roomFailed = true; });
 })();
 
-/* Website version, with no server of our own. Everyone joins one lobby: whoever claims its name at the
-   free PeerJS broker first becomes the hub, the rest connect to the hub over WebRTC, and the hub passes
-   states along. If it goes away the others race to claim the name again; player ids and full states
-   survive that, so matches carry on. Two players who are both guests also open a direct connection, so
-   a match never depends on where the hub is. An invite (#CODE) is simply a lobby of its own. */
-const Link = { code: "", status: "Connecting", group: "", keys: [], nearHub: null, direct() {} };
+/* Website version. Every player's state travels by two routes at once, and whichever copy arrives
+   first counts:
+   1. The relay (api/ws.js on Vercel). It needs nothing but an ordinary secure connection, so it works
+      on phones that can't reach each other directly.
+   2. Browser to browser over WebRTC. Whoever claims the lobby's name at the free PeerJS broker first is
+      the hub, the rest connect to the hub, and two players in a match also link up directly. Faster
+      when it works, and it covers the relay being unavailable.
+   Player ids and full states survive any reconnect, so matches carry on. An invite (#CODE) is simply a
+   lobby of its own. */
+const RELAY = TEST.relay !== undefined ? TEST.relay : (location.hostname.endsWith(".vercel.app") ? "wss://" + location.host : "wss://blitz-fawn.vercel.app") + "/api/ws";
+const Link = { code: "", status: "Connecting", group: "", keys: [], nearHub: null, net: null, relay: false, p2p: false, direct() {} };
 const cleanCode = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
 const randomCode = () => [...crypto.getRandomValues(new Uint8Array(6))].map(b => "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[b % 31]).join("");
 const hex = (bytes, n) => [...bytes.slice(0, n)].map(b => b.toString(16).padStart(2, "0")).join("");
 
 /* Who is nearby? No single test is dependable on every router, so any one of these is enough:
-   the connection between the two runs inside the local network (nearHub), they share a public
-   address (keys), or they have played each other before (known). */
+   the relay sees both arrive from the same address (net), the connection between the two runs inside
+   the local network (nearHub), they share a public address (keys), or they have played before (known). */
 function near(p) {
   const s = p.presence, mine = Net.me ? Net.me.presence : {};
-  return !WEB || !!Link.code || known.includes(s.i) || (!!mine.nh && mine.nh === s.nh) ||
+  return !WEB || !!Link.code || known.includes(s.i) || (!!p.net && p.net === Link.net) || (!!mine.nh && mine.nh === s.nh) ||
     (Array.isArray(s.k) && s.k.some(k => typeof k === "string" && Link.keys.includes(k)));
 }
 async function findAddresses() {
@@ -293,7 +319,6 @@ async function findAddresses() {
         pc.createOffer().then(o => pc.setLocalDescription(o)).catch(end);
       } catch { end(); }
     });
-    if (![...found].some(a => a.includes("."))) try { found.add((await (await fetch("https://api.ipify.org", { signal: AbortSignal.timeout(4000) })).text()).trim()); } catch {}
   }
   // Other players only see 20 bits of a hash: enough to compare, too little to give an address away.
   Link.keys = await Promise.all([...found].map(async a => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("blitz " + a))), 3).slice(0, 5)));
@@ -323,7 +348,7 @@ async function p2pRoom() {
   const load = src => new Promise((ok, no) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = no; document.head.append(s); });
   try { await Promise.all([load("peerjs.min.js"), load("qrcode.js")]); } catch { roomFailed = true; return null; }
   const id = hex(crypto.getRandomValues(new Uint8Array(8)), 8);
-  const mk = (peer, presence) => ({ peer, presence, kind: "viewer", sameTab: peer === id });
+  const mk = (peer, presence, net) => ({ peer, presence, net, kind: "viewer", sameTab: peer === id });
   const seen = new Map();                        // player id -> { view, n, at, slow }
   const conns = new Map();                       // hub: each guest's connection -> player id. guest: just the hub's
   const make = pid => new Peer(pid, Object.assign({ debug: 0 }, window.BLITZ_BROKER));
@@ -333,7 +358,7 @@ async function p2pRoom() {
   let direct = null, directTo = null, dialAt = 0;
   const refresh = () => { list = [mk(id, mine), ...[...seen.values()].map(k => k.view)]; };
   const give = (c, m) => { if (c && c.open) try { c.send(m); } catch {} };
-  const gist = s => JSON.stringify([s.n, s.st, s.w, s.a, s.nh, s.k, s.b]);
+  const gist = s => JSON.stringify([s.n, s.st, s.w, s.a, s.nh, s.k, s.b, s.mu]);
   // Match traffic goes to the opponent at full rate; everybody else only needs the gist now and then.
   function pass(m, from, k) {
     const now = Date.now(), key = gist(m.s), all = m.s.st !== "match" || key !== k.slowKey || now - k.slow > 1500;
@@ -341,22 +366,62 @@ async function p2pRoom() {
     for (const [c, p] of conns) if (c !== from && (all || p === m.s.w)) give(c, m);
   }
   const me_ = { slow: 0, slowKey: "" };
-  const send = () => { const m = { id, n: ++seq, s: mine }; if (hub) pass(m, null, me_); else for (const c of conns.keys()) give(c, m); give(direct, m); };
+  const send = () => { const m = { id, n: ++seq, s: mine }; if (hub) pass(m, null, me_); else for (const c of conns.keys()) give(c, m); give(direct, m); toRelay(m); };
   const forget = p => { if (seen.delete(p)) { refresh(); if (hub) for (const c of conns.keys()) give(c, { bye: p }); } };
+  // Someone left by one route. They may still be there by the other, so give that a second to show.
+  const doubt = p => { const k = seen.get(p); if (k && !k.view.presence.a) k.at = Math.min(k.at, Date.now() - 4000); };
+
+  /* The relay route */
+  const secret = hex(crypto.getRandomValues(new Uint8Array(8)), 8);
+  let ws = null, wsAge = 0, wsWait = 500, wsTimer = 0, wsKey = "", wsAt = 0, busyAt = Date.now();
+  function toRelay(m) {
+    if (!ws || ws.readyState !== 1 || ws.bufferedAmount > 32768) return;
+    // While the direct route is delivering, the relay only needs a sign of life.
+    const now = Date.now(), k = seen.get(mine.w), key = gist(m.s), quick = k && now - k.p2pAt < 700 && m.s.st === "match";
+    if (quick && key === wsKey && now - wsAt < 1000) return;
+    wsKey = key; wsAt = now; ws.send(JSON.stringify({ n: m.n, s: m.s }));
+  }
+  function openRelay() {
+    clearTimeout(wsTimer);
+    if (!RELAY || !Link.group || document.hidden) return;
+    let s; try { s = new WebSocket(RELAY); } catch { return; }
+    const group = Link.group, before = ws, stuck = setTimeout(() => s.close(), 8000);
+    s.onopen = () => { if (group !== Link.group || document.hidden) return s.close(); s.send(JSON.stringify({ id, key: secret, group })); };
+    s.onmessage = e => {
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (typeof m.net === "string" && !m.id) {   // accepted
+        clearTimeout(stuck); clearTimeout(wsTimer); if (group !== Link.group) return s.close();
+        ws = s; wsAge = Date.now(); wsWait = 500; wsKey = ""; Link.net = m.net; Link.relay = true; Link.status = "";
+        if (before && before !== s) before.close(); return send();
+      }
+      if (ws !== s) return;
+      if (typeof m.bye === "string") return doubt(m.bye);
+      take(m, m.net);
+    };
+    s.onclose = () => { clearTimeout(stuck);
+      if (ws === s) { ws = null; Link.relay = false; } else if (ws) return;
+      if (document.hidden || group !== Link.group || idle()) return;
+      wsTimer = setTimeout(openRelay, wsWait * (0.7 + Math.random() * 0.6)); wsWait = Math.min(wsWait * 2, 10000); };
+  }
+  function closeRelay() { clearTimeout(wsTimer); const s = ws; ws = null; Link.relay = false; if (s) s.close(); }
+  // An open relay connection uses up the site's free allowance, so a forgotten menu lets go of it.
+  const idle = () => game.mode === "menu" && Date.now() - busyAt > 600000;
+  for (const t of ["pointerdown", "pointermove", "keydown"]) addEventListener(t, () => { const was = idle(); busyAt = Date.now(); if (was && !ws) openRelay(); }, { passive: true });
+
   const setNear = v => { Link.nearHub = v; };
-  function take(m) {                             // returns the record if this was news
+  function take(m, net) {                             // returns the record if this was news
     if (typeof m.id !== "string" || m.id === id || !m.s || typeof m.s !== "object" || !Number.isFinite(m.n)) return null;
     const k = seen.get(m.id);
-    if (k) k.at = Date.now();
+    if (k) { k.at = Date.now(); if (!net) k.p2pAt = k.at; else if (k.view.net !== net) { k.view = mk(m.id, k.view.presence, net); refresh(); } }
     if (k && m.n <= k.n) return null;            // late or already had it by the other route
     if (!k && seen.size >= 60) return null;
-    const v = Object.assign(k || { slow: 0, slowKey: "" }, { view: mk(m.id, m.s), n: m.n, at: Date.now() });
+    const v = Object.assign(k || { slow: 0, slowKey: "", p2pAt: net ? 0 : Date.now() }, { view: mk(m.id, m.s, net || (k && k.view.net)), n: m.n, at: Date.now() });
     seen.set(m.id, v); refresh(); return v;
   }
   const retry = (n, ms) => { if (n !== run) return; clearTimeout(timer); timer = setTimeout(() => n === run && connect(), ms); };
   function adopt(c, n) {                         // one hub <-> guest connection
     c.on("open", () => {
-      if (n !== run) return; conns.set(c, null); hubAt = Date.now(); Link.status = "";
+      if (n !== run) return; conns.set(c, null); misses = 0; hubAt = Date.now(); Link.status = "";
       if (hub) { me_.slow = 0; give(c, { hub: id }); for (const [p, k] of seen) give(c, { id: p, n: k.n, s: k.view.presence }); }
       send();
       isLocal(c).then(yes => { if (!yes || n !== run || !conns.has(c)) return; if (hub) give(c, { near: 1 }); else c.local = true; settle(c); });
@@ -368,7 +433,7 @@ async function p2pRoom() {
       if (!hub) {
         if (typeof m.hub === "string") { c.hubId = m.hub; return settle(c); }
         if (m.near) { c.local = true; return settle(c); }
-        if (typeof m.bye === "string") return forget(m.bye);
+        if (typeof m.bye === "string") return doubt(m.bye);
         return void take(m);
       }
       if (typeof m.id !== "string") return;
@@ -377,7 +442,7 @@ async function p2pRoom() {
     });
     const end = () => { if (n !== run || !conns.has(c)) return; const p = conns.get(c); conns.delete(c);
       if (!hub) retry(n, 100 + Math.random() * 500);
-      else if (p && seen.has(p) && !seen.get(p).view.presence.a) forget(p); };
+      else if (p) doubt(p); };
     c.on("close", end); c.on("error", end);
   }
   function wireDirect(c) {
@@ -394,7 +459,7 @@ async function p2pRoom() {
   };
   // A host whose phone died can keep the lobby's name reserved for a minute. So there is a spare
   // lobby, and whoever hosts the spare keeps checking whether the main one works again.
-  let spare = 0, probeAt = 0;
+  let spare = 0, probeAt = 0, misses = 0;
   const lobby = (i = spare) => "blitz3-" + Link.group + (i ? "-spare" : "");
   function probe() {
     const n = run, p = make(lobby(0)), done = yes => { clearTimeout(t); p.destroy(); if (yes && n === run) connect(0); };
@@ -423,39 +488,45 @@ async function p2pRoom() {
       if (e.type === "unavailable-id") {                            // there is a hub already: connect to it
         p.destroy(); claim = null; hub = false; conns.clear();
         const dial = () => { if (n !== run) return; if (!ownId) return void setTimeout(dial, 100); adopt(own.connect(lobby(), { serialization: "json", reliable: false }), n); };
-        dial(); timer = setTimeout(() => { if (n === run && !conns.size) connect(i ? 0 : 1); }, 5000);
-      } else if (!conns.size) { Link.status = "Can't reach the matchmaking service, trying again"; retry(n, 3000); }
+        dial(); timer = setTimeout(() => { if (n !== run || conns.size) return; if (!direct) { const o = own; openOwn(); o.destroy(); } 
+          if (Link.relay) return retry(n, Math.min(60000, 4000 * 2 ** misses++));   // no direct route here: the relay carries on, try only now and then
+          connect(i ? 0 : 1); }, 5000);
+      } else if (!conns.size) { if (!Link.relay) Link.status = "Can't connect, trying again"; retry(n, 3000); }
     });
   }
   setInterval(() => {
     if (document.hidden) return;
     mine = { ...mine, b: hub ? "hub" : ownId, nh: Link.nearHub, k: Link.keys }; refresh();
-    send(); const now = Date.now();
+    send(); const now = Date.now(); Link.p2p = hub ? !!(claim && claim.open) : conns.size > 0;
+    if (ws && now - wsAge > (TEST.renew || 230000) + Math.random() * (TEST.renew ? 0 : 20000)) { wsAge = now; openRelay(); }   // renew before the server's 5-minute limit
+    if (ws && idle()) closeRelay();
     for (const [p, k] of seen) if (now - k.at > (k.view.presence.a ? 60000 : 5000)) forget(p);
     if (!hub && conns.size && now - hubAt > 4000) connect();
     if (hub && spare && now - probeAt > 12000) { probeAt = now; probe(); }
   }, 500);
+  let hiddenAt = 0;
   // A page in the background may be frozen at any moment, so it must not stay the hub.
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { if (hub) setTimeout(() => { if (document.hidden) leave(); }, 150); }
+    if (document.hidden) { hiddenAt = Date.now(); setTimeout(() => { if (document.hidden) closeRelay(); }, 250); if (hub) setTimeout(() => { if (document.hidden) leave(); }, 150); }
     else {
-      if (own.disconnected && !own.destroyed) own.reconnect();
+      busyAt = Date.now(); if (!ws) { wsWait = 500; openRelay(); }
+      if (Date.now() - hiddenAt > 3000) { const o = own; openOwn(); o.destroy(); }
       if (!conns.size || Date.now() - hubAt > 3000) { for (const k of seen.values()) k.at = Date.now(); connect(); }
     }
   });
   Link.join = code => {
-    leave(); Link.code = cleanCode(code); Link.status = "Connecting"; seen.clear(); refresh();
+    leave(); closeRelay(); Link.group = ""; Link.code = cleanCode(code); Link.status = "Connecting"; seen.clear(); refresh();
     history.replaceState(null, "", Link.code ? "#" + Link.code : location.pathname);
     if (Link.code) {
       Link.url = location.href; const q = qrcode(0, "M"); q.addData(Link.url); q.make();
       $("qr").innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
     }
     Link.group = Link.code ? "code-" + Link.code : TEST.lobby || "lobby";
-    connect();
+    openRelay(); connect();
   };
   addEventListener("hashchange", () => { if (cleanCode(location.hash) !== Link.code) Link.join(location.hash); });
-  addEventListener("pagehide", () => { leave(); own.destroy(); });
-  addEventListener("pageshow", e => { if (e.persisted) { openOwn(); connect(); } });
+  addEventListener("pagehide", () => { leave(); closeRelay(); own.destroy(); });
+  addEventListener("pageshow", e => { if (e.persisted) { openOwn(); openRelay(); connect(); } });
   openOwn(); Link.join(location.hash); findAddresses().catch(() => {});
   return { peers: () => list, connected: () => true, presence: async p => { mine = { ...mine, ...p }; refresh(); send(); } };
 }
@@ -630,7 +701,7 @@ addEventListener("keydown", e => {
 addEventListener("keyup", e => { keys.delete(e.code); if (e.key === "Meta") keys.clear(); });
 const letGo = () => { keys.clear(); stick.id = trigger.id = null; };
 addEventListener("blur", letGo);
-document.addEventListener("visibilitychange", () => { if (document.hidden) { letGo(); Snd.music && Snd.music.pause(); } else if (Snd.ctx) Snd.unlock(); Net.send(performance.now(), true); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) { letGo(); Snd.conduct(false); } else if (Snd.ctx) Snd.unlock(); Net.send(performance.now(), true); });
 const cv = $("c"), g = cv.getContext("2d");
 let turned = false, vw = 0, vh = 0;              // turned: a phone held upright gets the whole page drawn sideways
 const point = e => turned ? { x: e.clientY, y: innerWidth - e.clientX } : { x: e.clientX, y: e.clientY };
@@ -792,7 +863,7 @@ function lobby() {                               // redraws only when something 
   if (game.mode !== "menu" && !waiting) { lobbyKey = ""; return; }
   const free = game.free(), id = Net.me && Net.me.peer, close = free.filter(near);
   const all = Net.others.filter(p => !p.presence.a && p.presence.st).sort((a, b) => near(b) - near(a));
-  const key = JSON.stringify([waiting, all.map(p => [p.peer, p.presence.w === id, title(p), p.presence.st, near(p)]), game.pick, roomFailed, Link.status, Link.code, myName, !!room]);
+  const key = JSON.stringify([waiting, all.map(p => [p.peer, p.presence.w === id, title(p), p.presence.st, near(p)]), game.pick, roomFailed, Link.status, Link.code, myName, !!room, musicOn, Link.relay, Link.p2p]);
   if (key === lobbyKey) return; lobbyKey = key;
   if (waiting) return $("offers").replaceChildren(...(close.length ? [] : free.filter(p => p.presence.st !== "practice").slice(0, 3).map(p => challengeButton(p, true))));
   const many = close.length > 1, one = close.length === 1 && close[0];
@@ -810,7 +881,9 @@ function lobby() {                               // redraws only when something 
     else if (p !== one) li.append(challengeButton(p));
     return li;
   }));
-  $("name").textContent = "You are " + myName; $("inviteBtn").hidden = !WEB || roomFailed;
+  const online = !WEB ? !!room : Link.relay || Link.p2p, n = all.length;
+  $("net").className = online ? "on" : ""; $("net").textContent = online ? "Connected, " + (n ? n + (n === 1 ? " other" : " others") + " online" : "nobody else online") : "Connecting\u2026";
+  $("name").textContent = "You are " + myName; $("musicBtn").textContent = musicOn ? "Music on" : "Music off"; $("inviteBtn").hidden = !WEB || roomFailed;
 }
 function begin() {                               // inside a tap: allows sound and, on Android, a true landscape full screen
   Snd.unlock();
@@ -820,6 +893,8 @@ function begin() {                               // inside a tap: allows sound a
 $("keys").textContent = TOUCH ? "Left thumb moves. Hold the right side to charge, let go to shoot." : "Arrow keys or WASD to move. Hold X or Space to charge, let go to shoot.";
 $("play").onclick = () => { begin(); game.start("wait"); $("play").blur(); };
 $("bot").onclick = () => { begin(); game.start("practice"); $("bot").blur(); };
+addEventListener("click", () => Snd.unlock(), true);   // any tap on the menu turns the sound on
+$("musicBtn").onclick = () => { musicOn = !musicOn; try { localStorage.setItem("blitz-music", musicOn ? "on" : "off"); } catch {} Snd.unlock(); };
 $("name").onclick = () => rename(NAMES[(NAMES.indexOf(myName) + 1) % NAMES.length]);
 $("inviteBtn").onclick = () => { if (!Link.code) Link.join(randomCode()); inviting = true; ui(); };
 $("inviteDone").onclick = () => { inviting = false; ui(); };
@@ -829,11 +904,23 @@ $("again").onclick = () => { game.again(); $("again").blur(); };
 $("home").onclick = () => { game.menu(); $("home").blur(); };
 $("back").onclick = () => { game.menu(); $("back").blur(); };
 
+// Phones keep old tabs for days, and an old version can't always see a new one: update while on the menu.
+const BUILD = "5";
+async function checkVersion() {
+  if (!WEB || document.hidden || game.mode !== "menu" || inviting) return;
+  try {
+    const b = (await (await fetch("version.json", { cache: "no-store" })).json()).build;
+    if (typeof b !== "string" || b === BUILD || game.mode !== "menu" || sessionStorage.getItem("blitz-updated") === b) return;
+    sessionStorage.setItem("blitz-updated", b); location.reload();
+  } catch {}
+}
+checkVersion(); setInterval(checkVersion, 120000); document.addEventListener("visibilitychange", checkVersion);
+
 let prev = performance.now();
 function frame() {
   requestAnimationFrame(frame);
   const now = performance.now(), dt = clamp((now - prev) / 1000, 0, 0.1); prev = now;
-  game.tick(now, dt); lobby(); Net.send(now); draw(now, dt);
+  game.tick(now, dt); lobby(); Snd.conduct(leadsMusic()); Net.send(now); draw(now, dt);
 }
 ui(); requestAnimationFrame(frame);
 </script>
