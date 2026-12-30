@@ -2,7 +2,7 @@
 
 A two-player duel played across two screens. Shots leave one screen and land on the other.
 
-**To play:** open the site on two devices on the same wifi and press Play on both. With more people around, challenge someone from the list. To play someone on another network, use *Invite from elsewhere* and send them the link or QR code.
+**To play:** open the site on two devices and press Play on both. They find each other. With more people nearby, challenge someone from the list. *Invite* gives you a link and QR code for a private game.
 
 - Laptop: arrows or WASD to move, hold X or Space to charge, let go to shoot. Esc leaves, M mutes.
 - Phone: held in landscape. Left thumb moves, hold the right side to charge, let go to shoot.
@@ -12,4 +12,6 @@ A two-player duel played across two screens. Shots leave one screen and land on 
 
 A static site with no build step: `index.html`, `audio/`, and two bundled MIT-licensed libraries, [PeerJS](https://peerjs.com) and [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator).
 
-Browsers can't scan a local network, so players are grouped by public internet address, found through Google's public STUN server (or ipify.org if that fails). Only a hash of it is used as the group name. One player's browser acts as the hub and the rest connect to it over WebRTC. PeerJS's free public server only introduces them.
+Everyone who has the site open joins one lobby. One player's browser acts as its hub and the rest connect to it over WebRTC; if it leaves, another takes over. Two players in a match also connect directly. PeerJS's free public server only introduces the browsers.
+
+Players start automatically only with devices recognised as nearby: the connection runs inside the local network, both share a public address (looked up with Google's and Cloudflare's STUN servers, or ipify.org), or they have played before. Anyone else has to be challenged and accept.

@@ -27,6 +27,7 @@ button.go{background:var(--red);font-size:34px;min-height:60px;padding:10px 44px
 button.yes{background:var(--blue)}
 .row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
 #small button{font-size:21px;min-height:44px;padding:6px 14px;background:#2b2b2bcc}
+#players small{font-size:18px;color:#00e430;margin-left:8px}
 #players{list-style:none;margin:0;padding:0;display:grid;gap:8px;width:min(440px,100%)}
 #players li{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#1c1c1cee;padding:6px 6px 6px 16px;text-align:left;min-height:56px}
 #players button{font-size:22px;min-height:44px;padding:4px 16px}
@@ -34,6 +35,7 @@ button.yes{background:var(--blue)}
 .card{background:#000d;padding:18px 26px;display:flex;flex-direction:column;align-items:center;gap:12px;max-width:100%}
 #qr{width:170px;background:#fff;padding:8px;line-height:0}#qr svg{width:100%;height:auto}
 #back{position:absolute;left:10px;top:10px;font-size:21px;min-height:44px;padding:4px 14px;background:#2b2b2bcc}
+#offers{position:absolute;left:0;right:0;top:56%;padding:0 150px}#offers button{font-size:22px}
 #toast{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:#fff;color:#000;padding:8px 16px;pointer-events:none;width:max-content;max-width:92%;text-align:center}
 .short .screen{gap:8px;padding:8px 100px}.short h1{font-size:92px}.short h2{font-size:56px}.short button.go{min-height:50px;font-size:30px;padding:6px 40px}.short p{font-size:20px;line-height:1.15}
 .short #invite .card{display:grid;grid-template-columns:auto auto;column-gap:22px;padding:12px}.short #qr{grid-row:1/5;width:150px}
@@ -49,7 +51,7 @@ button.yes{background:var(--blue)}
   <button class="go" id="play">Play</button>
   <p id="status" role="status"></p>
   <ul id="players"></ul>
-  <div class="row" id="small"><button id="name"></button><button id="bot">Practice</button><button id="inviteBtn" hidden>Invite from elsewhere</button></div>
+  <div class="row" id="small"><button id="name"></button><button id="bot">Practice</button><button id="inviteBtn" hidden>Invite</button></div>
   <p id="keys"></p>
 </section>
 
@@ -57,9 +59,9 @@ button.yes{background:var(--blue)}
   <div class="card">
     <div id="qr"></div>
     <h2>Invite</h2>
-    <p>Send this link, or let them scan the code. It works from any network.</p>
+    <p>Send this link, or let them scan the code. They join you directly.</p>
     <div class="row"><button id="copy">Copy link</button><button class="yes" id="inviteDone">Done</button></div>
-    <button id="inviteOff">Back to players on my network</button>
+    <button id="inviteOff">Back to everyone online</button>
   </div>
 </section>
 
@@ -71,6 +73,7 @@ button.yes{background:var(--blue)}
   </div>
 </section>
 
+<div class="row" id="offers" hidden></div>
 <button id="back" hidden>Back</button>
 <div id="toast" role="status" hidden></div>
 </div>
@@ -223,6 +226,13 @@ let myName = "";
 const rename = n => { myName = n; try { localStorage.setItem("blitz-name", n); } catch {} };
 try { myName = localStorage.getItem("blitz-name") || ""; } catch {}
 if (!NAMES.includes(myName)) rename(NAMES[Math.random() * NAMES.length | 0]);
+// Devices this one has played before start automatically with it from then on.
+let deviceId = "", known = [];
+try { deviceId = localStorage.getItem("blitz-id") || ""; known = JSON.parse(localStorage.getItem("blitz-known") || "[]"); } catch {}
+if (!Array.isArray(known)) known = [];
+if (!/^[0-9a-f]{16}$/.test(deviceId)) { deviceId = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, "0")).join(""); try { localStorage.setItem("blitz-id", deviceId); } catch {} }
+const remember = i => { if (typeof i !== "string" || !/^[0-9a-f]{16}$/.test(i) || known.includes(i)) return; known = [...known, i].slice(-50); try { localStorage.setItem("blitz-known", JSON.stringify(known)); } catch {} };
+const TEST = window.BLITZ_TEST || {};            // only set by automated tests
 const WEB = window.top === window && !(window.claude && claude.use);   // on its own website there is no built-in relay
 const Net = {
   me: null, others: [], want: null, last: "", lastAt: 0,
@@ -234,7 +244,7 @@ const Net = {
   peer(id) { return this.others.find(p => p.peer === id); },
   send(now, force) {
     if (!room || (!force && now - this.lastAt < 40)) return;
-    const s = { n: myName, d: DEVICE, t: TOUCH, st: game.mode, w: this.want, a: document.hidden, m: game.mode === "match" ? game.wire(now) : null };
+    const s = { n: myName, i: deviceId, d: DEVICE, t: TOUCH, k: Link.keys, nh: Link.nearHub, st: game.mode, w: this.want, a: document.hidden, m: game.mode === "match" ? game.wire(now) : null };
     const j = JSON.stringify(s);
     if (j === this.last) return;
     this.last = j; this.lastAt = now;
@@ -248,116 +258,205 @@ const Net = {
   room.onPeers(() => {}, () => { room = null; roomFailed = true; });
 })();
 
-/* Website version, with no server of our own. Everyone in a group agrees on one name; whoever claims
-   it at the free PeerJS broker first becomes the hub, and the rest connect to the hub over WebRTC.
-   The hub passes states along. If it goes away the others race to claim the name again, and since
-   player ids and full states survive that, matches carry on.
-   The group is either "same network" (devices behind one router share a public address) or an
-   invite code carried in the link as #CODE. */
-const Link = { code: "", status: "Looking for players", group: "" };
+/* Website version, with no server of our own. Everyone joins one lobby: whoever claims its name at the
+   free PeerJS broker first becomes the hub, the rest connect to the hub over WebRTC, and the hub passes
+   states along. If it goes away the others race to claim the name again; player ids and full states
+   survive that, so matches carry on. Two players who are both guests also open a direct connection, so
+   a match never depends on where the hub is. An invite (#CODE) is simply a lobby of its own. */
+const Link = { code: "", status: "Connecting", group: "", keys: [], nearHub: null, direct() {} };
 const cleanCode = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
 const randomCode = () => [...crypto.getRandomValues(new Uint8Array(6))].map(b => "ABCDEFGHJKMNPQRSTUVWXYZ23456789"[b % 31]).join("");
-async function publicAddress() {
-  if (window.BLITZ_NET) return window.BLITZ_NET;
-  const viaStun = new Promise(done => {
-    let six = "", pc; const end = v => { clearTimeout(t); try { pc.close(); } catch {} done(v); }, t = setTimeout(() => end(six), 3000);
+const hex = (bytes, n) => [...bytes.slice(0, n)].map(b => b.toString(16).padStart(2, "0")).join("");
+
+/* Who is nearby? No single test is dependable on every router, so any one of these is enough:
+   the connection between the two runs inside the local network (nearHub), they share a public
+   address (keys), or they have played each other before (known). */
+function near(p) {
+  const s = p.presence, mine = Net.me ? Net.me.presence : {};
+  return !WEB || !!Link.code || known.includes(s.i) || (!!mine.nh && mine.nh === s.nh) ||
+    (Array.isArray(s.k) && s.k.some(k => typeof k === "string" && Link.keys.includes(k)));
+}
+async function findAddresses() {
+  let found = TEST.addresses;
+  if (!found) {
+    found = new Set();
+    await new Promise(done => {
+      let pc; const end = () => { clearTimeout(t); try { pc.close(); } catch {} done(); }, t = setTimeout(end, 4000);
+      try {
+        pc = new RTCPeerConnection({ iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"] }] });
+        pc.createDataChannel("a");
+        pc.onicecandidate = e => {
+          if (!e.candidate) return end();
+          const c = e.candidate.candidate.split(" "); if (c[7] !== "srflx") return;
+          found.add(c[4].includes(":") ? c[4].split(":").slice(0, 4).join(":") : c[4]);
+        };
+        pc.createOffer().then(o => pc.setLocalDescription(o)).catch(end);
+      } catch { end(); }
+    });
+    if (![...found].some(a => a.includes("."))) try { found.add((await (await fetch("https://api.ipify.org", { signal: AbortSignal.timeout(4000) })).text()).trim()); } catch {}
+  }
+  // Other players only see 20 bits of a hash: enough to compare, too little to give an address away.
+  Link.keys = await Promise.all([...found].map(async a => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("blitz " + a))), 3).slice(0, 5)));
+}
+// Did this connection come up inside the local network? Ask the browser which route it picked.
+async function isLocal(c) {
+  if (TEST.far) return false;
+  for (let i = 0; i < 6; i++) {
     try {
-      pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
-      pc.createDataChannel("a");
-      pc.onicecandidate = e => {
-        if (!e.candidate) return end(six);
-        const f = e.candidate.candidate.split(" "); if (f[7] !== "srflx") return;
-        if (/^\d+\.\d+\.\d+\.\d+$/.test(f[4])) end(f[4]); else six = f[4].split(":").slice(0, 4).join(":");
-      };
-      pc.createOffer().then(o => pc.setLocalDescription(o)).catch(() => end(""));
-    } catch { end(""); }
-  });
-  const got = await viaStun; if (got) return got;
-  try { return (await (await fetch("https://api.ipify.org", { signal: AbortSignal.timeout(4000) })).text()).trim(); } catch { return ""; }
+      const all = [...(await c.peerConnection.getStats()).values()], by = id => all.find(s => s.id === id) || {};
+      const t = all.find(s => s.type === "transport" && s.selectedCandidatePairId);
+      const pair = t ? by(t.selectedCandidatePairId) : all.find(s => s.type === "candidate-pair" && (s.selected || (s.nominated && s.state === "succeeded")));
+      if (pair) {
+        const l = by(pair.localCandidateId), m = by(pair.remoteCandidateId), a = m.address || m.ip || "";
+        if (l.candidateType === "relay" || m.candidateType === "relay") return false;
+        if (l.candidateType === "host" && m.candidateType === "host") return true;
+        if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|f[cde])/i.test(a) || a.endsWith(".local")) return true;
+        if (!a && m.candidateType === "prflx" && pair.currentRoundTripTime < 0.012) return true;
+      }
+    } catch {}
+    await new Promise(ok => setTimeout(ok, 700));
+    if (!c.open) return false;
+  }
+  return false;
 }
 async function p2pRoom() {
   const load = src => new Promise((ok, no) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = no; document.head.append(s); });
   try { await Promise.all([load("peerjs.min.js"), load("qrcode.js")]); } catch { roomFailed = true; return null; }
-  const id = [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, "0")).join("");
+  const id = hex(crypto.getRandomValues(new Uint8Array(8)), 8);
   const mk = (peer, presence) => ({ peer, presence, kind: "viewer", sameTab: peer === id });
-  const known = new Map();                       // id -> { view, n, at }
-  const conns = new Map();                       // hub: every guest's connection -> its player id. guest: just the hub's
-  let mine = {}, list = [mk(id, {})], seq = 0, peer = null, hub = false, run = 0, timer = 0, hubAt = 0;
-  const refresh = () => { list = [mk(id, mine), ...[...known.values()].map(k => k.view)]; };
-  const post = (m, except) => { for (const c of conns.keys()) if (c !== except && c.open) try { c.send(m); } catch {} };
-  const send = () => post({ id, n: ++seq, s: mine });
-  const forget = p => { if (known.delete(p)) { refresh(); if (hub) post({ bye: p }); } };
+  const seen = new Map();                        // player id -> { view, n, at, slow }
+  const conns = new Map();                       // hub: each guest's connection -> player id. guest: just the hub's
+  const make = pid => new Peer(pid, Object.assign({ debug: 0 }, window.BLITZ_BROKER));
+  let mine = {}, list = [mk(id, {})], seq = 0, run = 0, timer = 0, hubAt = 0, slowAt = 0, slowKey = "";
+  let hub = false, claim = null;                 // the broker connection holding the lobby's name, while we are the hub
+  let own = null, ownId = "";                    // our own broker connection, kept for the life of the page
+  let direct = null, directTo = null, dialAt = 0;
+  const refresh = () => { list = [mk(id, mine), ...[...seen.values()].map(k => k.view)]; };
+  const give = (c, m) => { if (c && c.open) try { c.send(m); } catch {} };
+  const gist = s => JSON.stringify([s.n, s.st, s.w, s.a, s.nh, s.k, s.b]);
+  // Match traffic goes to the opponent at full rate; everybody else only needs the gist now and then.
+  function pass(m, from, k) {
+    const now = Date.now(), key = gist(m.s), all = m.s.st !== "match" || key !== k.slowKey || now - k.slow > 1500;
+    if (all) { k.slow = now; k.slowKey = key; }
+    for (const [c, p] of conns) if (c !== from && (all || p === m.s.w)) give(c, m);
+  }
+  const me_ = { slow: 0, slowKey: "" };
+  const send = () => { const m = { id, n: ++seq, s: mine }; if (hub) pass(m, null, me_); else for (const c of conns.keys()) give(c, m); give(direct, m); };
+  const forget = p => { if (seen.delete(p)) { refresh(); if (hub) for (const c of conns.keys()) give(c, { bye: p }); } };
+  const setNear = v => { Link.nearHub = v; };
+  function take(m) {                             // returns the record if this was news
+    if (typeof m.id !== "string" || m.id === id || !m.s || typeof m.s !== "object" || !Number.isFinite(m.n)) return null;
+    const k = seen.get(m.id);
+    if (k) k.at = Date.now();
+    if (k && m.n <= k.n) return null;            // late or already had it by the other route
+    if (!k && seen.size >= 60) return null;
+    const v = Object.assign(k || { slow: 0, slowKey: "" }, { view: mk(m.id, m.s), n: m.n, at: Date.now() });
+    seen.set(m.id, v); refresh(); return v;
+  }
   const retry = (n, ms) => { if (n !== run) return; clearTimeout(timer); timer = setTimeout(() => n === run && connect(), ms); };
-  function adopt(c, n) {
-    c.on("open", () => { if (n !== run) return; conns.set(c, null); hubAt = Date.now(); Link.status = ""; send();
-      if (hub) for (const [p, k] of known) c.send({ id: p, n: k.n, s: k.view.presence }); });
+  function adopt(c, n) {                         // one hub <-> guest connection
+    c.on("open", () => {
+      if (n !== run) return; conns.set(c, null); hubAt = Date.now(); Link.status = "";
+      if (hub) { me_.slow = 0; give(c, { hub: id }); for (const [p, k] of seen) give(c, { id: p, n: k.n, s: k.view.presence }); }
+      send();
+      isLocal(c).then(yes => { if (!yes || n !== run || !conns.has(c)) return; if (hub) give(c, { near: 1 }); else c.local = true; settle(c); });
+    });
+    const settle = c => { if (!hub && c.local && c.hubId) setNear(c.hubId); };
     c.on("data", m => {
       if (n !== run || !conns.has(c) || !m) return;
       hubAt = Date.now();
-      if (typeof m.bye === "string" && !hub) return forget(m.bye);
-      if (typeof m.id !== "string" || m.id === id || !m.s || typeof m.s !== "object" || !Number.isFinite(m.n)) return;
-      if (hub) { if (conns.get(c) === null) conns.set(c, m.id); if (conns.get(c) !== m.id) return; }   // guests speak only for themselves
-      const k = known.get(m.id);
-      if (k && m.n <= k.n) { if (m.n === k.n) k.at = Date.now(); return; }                               // late packet
-      if (!k && known.size >= 30) return;
-      known.set(m.id, { view: mk(m.id, m.s), n: m.n, at: Date.now() }); refresh();
-      if (hub) post(m, c);
+      if (!hub) {
+        if (typeof m.hub === "string") { c.hubId = m.hub; return settle(c); }
+        if (m.near) { c.local = true; return settle(c); }
+        if (typeof m.bye === "string") return forget(m.bye);
+        return void take(m);
+      }
+      if (typeof m.id !== "string") return;
+      if (conns.get(c) === null) { if ([...conns.values()].includes(m.id)) for (const [o, p] of conns) if (p === m.id) conns.delete(o); conns.set(c, m.id); } if (conns.get(c) !== m.id) return;   // guests speak only for themselves
+      const k = take(m); if (k) pass(m, c, k);
     });
     const end = () => { if (n !== run || !conns.has(c)) return; const p = conns.get(c); conns.delete(c);
       if (!hub) retry(n, 100 + Math.random() * 500);
-      else if (p && !(known.get(p) || { view: mk("", {}) }).view.presence.a) forget(p); };
+      else if (p && seen.has(p) && !seen.get(p).view.presence.a) forget(p); };
     c.on("close", end); c.on("error", end);
   }
-  const make = pid => new Peer(pid, Object.assign({ debug: 0 }, window.BLITZ_BROKER));
-  function close() { ++run; clearTimeout(timer); conns.clear(); if (peer) peer.destroy(); peer = null; hub = false; }
-  function connect() {
-    close(); if (!Link.group || document.hidden) return;
-    const n = run, name = "blitz2-" + Link.group;
-    hub = true; peer = make(name);
-    peer.on("open", () => { if (n === run) Link.status = ""; });
-    peer.on("connection", c => adopt(c, n));
-    peer.on("disconnected", () => { if (n === run && hub) setTimeout(() => { if (n === run && peer.disconnected && !peer.destroyed) peer.reconnect(); }, 2000); });
-    peer.on("error", e => {
+  function wireDirect(c) {
+    c.on("open", () => { direct = c; send(); });
+    c.on("data", m => { if (m && m.id === directTo) { const k = take(m); if (k && hub) pass(m, null, k); } });
+    const end = () => { if (direct === c) direct = null; }; c.on("close", end); c.on("error", end);
+  }
+  Link.direct = opp => {                         // called while in a match, null afterwards
+    const to = opp ? opp.peer : null;
+    if (to !== directTo) { directTo = to; dialAt = 0; if (direct) { const c = direct; direct = null; try { c.close(); } catch {} } }
+    if (!to || hub || direct || !ownId || [...conns.values()].includes(to) || seen.get(to) === undefined) return;
+    const b = opp.presence.b;
+    if (id < to && typeof b === "string" && b !== "hub" && Date.now() - dialAt > 6000) { dialAt = Date.now(); wireDirect(own.connect(b, { serialization: "json", reliable: false, metadata: { from: id } })); }
+  };
+  // A host whose phone died can keep the lobby's name reserved for a minute. So there is a spare
+  // lobby, and whoever hosts the spare keeps checking whether the main one works again.
+  let spare = 0, probeAt = 0;
+  const lobby = (i = spare) => "blitz3-" + Link.group + (i ? "-spare" : "");
+  function probe() {
+    const n = run, p = make(lobby(0)), done = yes => { clearTimeout(t); p.destroy(); if (yes && n === run) connect(0); };
+    const t = setTimeout(() => done(false), 8000);
+    p.on("open", () => done(true));
+    p.on("error", e => { if (e.type !== "unavailable-id" || !ownId) return done(false);
+      const c = own.connect(lobby(0), { serialization: "json", reliable: false }); c.on("open", () => { c.close(); done(true); }); });
+  }
+  function openOwn() {
+    const p = own = make(undefined); ownId = "";
+    p.on("open", x => { ownId = x; });
+    p.on("connection", c => { if (c.metadata && c.metadata.from === directTo && directTo) wireDirect(c); else c.on("open", () => c.close()); });
+    p.on("disconnected", () => setTimeout(() => { if (p === own && p.disconnected && !p.destroyed && !document.hidden) p.reconnect(); }, 1500));
+    p.on("close", () => { if (p === own) setTimeout(() => p === own && openOwn(), 1500); });
+    p.on("error", e => { if (p === own && e.type === "peer-unavailable" && String(e.message).includes(lobby()) && !hub && !conns.size) retry(run, 500 + Math.random() * 900); });
+  }
+  function leave() { ++run; clearTimeout(timer); for (const c of conns.keys()) try { c.close(); } catch {} conns.clear(); if (claim) claim.destroy(); claim = null; hub = false; setNear(null); }
+  function connect(i = 0) {
+    leave(); if (!Link.group || document.hidden) return; spare = i; probeAt = Date.now();
+    const n = run, p = claim = make(lobby()); hub = true;
+    p.on("open", () => { if (n === run) { Link.status = ""; setNear(id); } });
+    p.on("connection", c => adopt(c, n));
+    p.on("disconnected", () => { if (n === run && hub) setTimeout(() => { if (n === run && p.disconnected && !p.destroyed) p.reconnect(); }, 2000); });
+    p.on("error", e => {
       if (n !== run) return;
       if (e.type === "unavailable-id") {                            // there is a hub already: connect to it
-        peer.destroy(); hub = false; peer = make(undefined);
-        peer.on("open", () => { if (n !== run) return; adopt(peer.connect(name, { serialization: "json", reliable: false }), n);
-          timer = setTimeout(() => { if (n === run && !conns.size) connect(); }, 7000); });
-        peer.on("error", () => { if (n === run && !conns.size) retry(n, 600 + Math.random() * 900); });
+        p.destroy(); claim = null; hub = false; conns.clear();
+        const dial = () => { if (n !== run) return; if (!ownId) return void setTimeout(dial, 100); adopt(own.connect(lobby(), { serialization: "json", reliable: false }), n); };
+        dial(); timer = setTimeout(() => { if (n === run && !conns.size) connect(i ? 0 : 1); }, 5000);
       } else if (!conns.size) { Link.status = "Can't reach the matchmaking service, trying again"; retry(n, 3000); }
     });
   }
   setInterval(() => {
     if (document.hidden) return;
+    mine = { ...mine, b: hub ? "hub" : ownId, nh: Link.nearHub, k: Link.keys }; refresh();
     send(); const now = Date.now();
-    for (const [p, k] of known) if (now - k.at > (k.view.presence.a ? 60000 : 5000)) forget(p);
+    for (const [p, k] of seen) if (now - k.at > (k.view.presence.a ? 60000 : 5000)) forget(p);
     if (!hub && conns.size && now - hubAt > 4000) connect();
+    if (hub && spare && now - probeAt > 12000) { probeAt = now; probe(); }
   }, 500);
   // A page in the background may be frozen at any moment, so it must not stay the hub.
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) { if (hub) setTimeout(() => { if (document.hidden) close(); }, 150); }
-    else if (!conns.size || !peer || Date.now() - hubAt > 3000) { for (const k of known.values()) k.at = Date.now(); connect(); }
+    if (document.hidden) { if (hub) setTimeout(() => { if (document.hidden) leave(); }, 150); }
+    else {
+      if (own.disconnected && !own.destroyed) own.reconnect();
+      if (!conns.size || Date.now() - hubAt > 3000) { for (const k of seen.values()) k.at = Date.now(); connect(); }
+    }
   });
-  Link.join = async code => {
-    Link.code = cleanCode(code); Link.group = ""; Link.status = "Looking for players"; close(); known.clear(); refresh();
+  Link.join = code => {
+    leave(); Link.code = cleanCode(code); Link.status = "Connecting"; seen.clear(); refresh();
     history.replaceState(null, "", Link.code ? "#" + Link.code : location.pathname);
-    const asked = Link.code;
     if (Link.code) {
       Link.url = location.href; const q = qrcode(0, "M"); q.addData(Link.url); q.make();
       $("qr").innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
-      Link.group = "code-" + Link.code;
-    } else {
-      const ip = await publicAddress(); if (Link.code !== asked) return;
-      if (!ip) { Link.status = "Can't tell which network you're on. Use Invite instead"; return; }
-      const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("blitz " + ip)));   // the name must not show the address
-      Link.group = "net-" + [...d.slice(0, 10)].map(b => b.toString(16).padStart(2, "0")).join("");
     }
+    Link.group = Link.code ? "code-" + Link.code : TEST.lobby || "lobby";
     connect();
   };
   addEventListener("hashchange", () => { if (cleanCode(location.hash) !== Link.code) Link.join(location.hash); });
-  addEventListener("pagehide", () => { if (hub) for (const c of conns.keys()) try { c.close(); } catch {} close(); });
-  addEventListener("pageshow", e => { if (e.persisted) connect(); });
-  Link.join(location.hash);
+  addEventListener("pagehide", () => { leave(); own.destroy(); });
+  addEventListener("pageshow", e => { if (e.persisted) { openOwn(); connect(); } });
+  openOwn(); Link.join(location.hash); findAddresses().catch(() => {});
   return { peers: () => list, connected: () => true, presence: async p => { mine = { ...mine, ...p }; refresh(); send(); } };
 }
 
@@ -381,6 +480,7 @@ const game = {
     this.bot = mode === "practice" ? new Bot(geo) : null;
     this.oppSeen = null; this.oppAt = this.since = performance.now(); this.lastShot = 0; this.rtt = 0; this.sent = []; this.goneAt = 0; this.pauseText = "";
     Object.assign(foe, { away: false, name: opp ? nameOf(opp) : "Bot", device: opp ? kindOf(opp) : "" });
+    if (opp) remember(opp.presence.i);
     this.overAt = 0; this.newRound(1); if (mode === "wait") this.goAt = 0;
     Snd.tune("GameplayBgm.mp3"); ui();
   },
@@ -408,7 +508,8 @@ const game = {
     Net.send(performance.now(), true);
   },
 
-  // Two people: start as soon as both pressed Play. More: one challenges, the other accepts.
+  // One nearby player: start as soon as both pressed Play. Several nearby, or someone who isn't
+  // recognised as nearby: one challenges, the other accepts, so nobody is thrown at a stranger.
   free() { return Net.others.filter(p => !p.presence.a && p.presence.st && (p.presence.st !== "match" || (Net.me && p.presence.w === Net.me.peer))); },
   pair(now) {
     if (!Net.me) return;
@@ -418,10 +519,11 @@ const game = {
       if (!t) { this.pick = null; toast("They're not available any more"); }
       else if (now - this.pickAt > 30000) { this.pick = null; toast(nameOf(t) + " didn't answer"); }
     }
-    if (this.mode === "wait" && free.length > 1 && !free.some(p => p.presence.w === Net.me.peer)) { this.menu("More players joined. Choose who to play"); return; }
+    const close = free.filter(near);
+    if (this.mode === "wait" && close.length > 1 && !this.pick && !free.some(p => p.presence.w === Net.me.peer)) { this.menu("More players joined. Choose who to play"); return; }
     Net.want = this.pick;
-    if (!Net.want && ready && free.length === 1 && free[0].presence.st !== "menu") Net.want = free[0].peer;
-    if (!Net.want && ready) { const a = free.find(p => p.presence.st === "match" && p.presence.w === Net.me.peer); if (a) Net.want = a.peer; }
+    if (!Net.want && ready && close.length === 1 && close[0].presence.st !== "menu") Net.want = close[0].peer;
+    if (!Net.want && ready) { const a = close.find(p => p.presence.st === "match" && p.presence.w === Net.me.peer); if (a) Net.want = a.peer; }
     const o = Net.want && Net.peer(Net.want);
     if (o && o.presence.w === Net.me.peer) this.start("match", o);
   },
@@ -457,6 +559,7 @@ const game = {
   tick(now, dt) {
     Net.read();
     if (this.mode === "match") this.sync(now); else this.pair(now);
+    Link.direct(this.mode === "match" ? Net.peer(this.oppId) || { peer: this.oppId, presence: {} } : null);
     if (this.mode === "menu") return;
     if (this.pauseText) { this.wasPaused = true; Snd.charge(false); return; }
     if (this.wasPaused) { this.wasPaused = false; if (!this.overAt) this.goAt = Math.max(this.goAt, now + 1500); }
@@ -635,9 +738,9 @@ function draw(now, dt) {
   }
   const wait = game.goAt - now, cy = ah * (up ? 0.36 : 0.5);
   if (game.mode === "wait") {
-    const o = game.free()[0];
+    const o = game.free().find(near);
     text(o ? "Waiting for " + nameOf(o) + " to press Play" : "Waiting for another player", aw / 2, cy - 40, 58, "#fff");
-    text(o ? "It starts by itself" : WEB ? "Open this page on another device on the same wifi" : "Open this page on another device", aw / 2, cy + 30, 38, "#b5b5b5");
+    text(o ? "It starts by itself" : WEB ? "Open this page on another device and press Play" : "Open this page on another device", aw / 2, cy + 30, 38, "#b5b5b5");
   } else if (game.pauseText) text(game.pauseText, aw / 2, cy, 58, "#fff");
   else if (!game.overAt && wait > 0) {
     text(Math.ceil(wait / 1000) + "", aw / 2, cy, 240, "#fff");
@@ -676,29 +779,35 @@ function ui() {
   }
 }
 let lobbyKey = "";
-function lobby() {                               // redraws the menu only when something on it changed
-  if (game.mode !== "menu") { lobbyKey = ""; return; }
-  const free = game.free(), all = Net.others.filter(p => !p.presence.a && p.presence.st), id = Net.me && Net.me.peer;
-  const key = JSON.stringify([all.map(p => [p.peer, p.presence.w === id, nameOf(p), kindOf(p), p.presence.st]), game.pick, roomFailed, Link.status, Link.code, myName, !!room]);
+const title = p => nameOf(p) + " (" + kindOf(p) + ")";
+function challengeButton(p, long) {
+  const b = document.createElement("button"), asks = Net.me && p.presence.w === Net.me.peer, picked = game.pick === p.peer;
+  b.textContent = asks ? "Accept challenge" + (long ? " from " + title(p) : "") : picked ? (long ? "Waiting for " + nameOf(p) : "Cancel") : "Challenge" + (long ? " " + title(p) : "");
+  if (asks) b.className = "yes";
+  b.onclick = () => { begin(); game.pick = picked ? null : p.peer; game.pickAt = performance.now(); };
+  return b;
+}
+function lobby() {                               // redraws only when something shown has changed
+  const waiting = game.mode === "wait"; $("offers").hidden = !waiting;
+  if (game.mode !== "menu" && !waiting) { lobbyKey = ""; return; }
+  const free = game.free(), id = Net.me && Net.me.peer, close = free.filter(near);
+  const all = Net.others.filter(p => !p.presence.a && p.presence.st).sort((a, b) => near(b) - near(a));
+  const key = JSON.stringify([waiting, all.map(p => [p.peer, p.presence.w === id, title(p), p.presence.st, near(p)]), game.pick, roomFailed, Link.status, Link.code, myName, !!room]);
   if (key === lobbyKey) return; lobbyKey = key;
-  const many = free.length > 1, one = free.length === 1 && free[0], where = Link.code ? "from this invite" : WEB ? "on your network" : "here";
+  if (waiting) return $("offers").replaceChildren(...(close.length ? [] : free.filter(p => p.presence.st !== "practice").slice(0, 3).map(p => challengeButton(p, true))));
+  const many = close.length > 1, one = close.length === 1 && close[0];
   $("play").hidden = many;
   $("status").textContent = roomFailed ? "Can't connect to other players. Reload the page, or practice against the bot."
     : many ? "Choose who to play"
-    : one ? nameOf(one) + " (" + kindOf(one) + ") " + (one.presence.st === "menu" ? "is here. The game starts when you both press Play." : "is ready. Press Play to start.")
+    : one ? title(one) + " " + (one.presence.st === "menu" ? "is here. The game starts when you both press Play." : "is ready. Press Play to start.")
     : WEB && Link.status ? Link.status + "\u2026"
-    : !room ? "Connecting\u2026" : all.length ? "Everyone else " + where + " is playing" : "Nobody else " + where + " yet";
-  $("players").hidden = !many && all.length === free.length;
-  $("players").replaceChildren(...all.map(p => {
-    const li = document.createElement("li"), t = document.createElement("span"); t.textContent = nameOf(p) + " (" + kindOf(p) + ")"; li.append(t);
+    : !room ? "Connecting\u2026" : free.length ? "Challenge someone, or press Play and wait" : all.length ? "Everyone else is playing" : "Nobody else is online yet";
+  $("players").hidden = !!one && all.length === 1;
+  $("players").replaceChildren(...all.slice(0, 12).map(p => {
+    const li = document.createElement("li"), t = document.createElement("span"); t.textContent = title(p); li.append(t);
+    if (WEB && !Link.code && near(p)) { const n = document.createElement("small"); n.textContent = "Nearby"; t.append(n); }
     if (!free.includes(p) || p.presence.st === "practice") { const s = document.createElement("span"); s.textContent = "Playing\u00a0\u00a0"; s.style.opacity = 0.6; li.append(s); }
-    else if (many) {
-      const b = document.createElement("button"), asks = p.presence.w === id;
-      b.textContent = asks ? "Accept challenge" : game.pick === p.peer ? "Cancel" : "Challenge"; if (asks) b.className = "yes";
-      if (game.pick === p.peer) t.textContent = "Waiting for " + nameOf(p);
-      b.onclick = () => { begin(); game.pick = game.pick === p.peer ? null : p.peer; game.pickAt = performance.now(); };
-      li.append(b);
-    }
+    else if (p !== one) li.append(challengeButton(p));
     return li;
   }));
   $("name").textContent = "You are " + myName; $("inviteBtn").hidden = !WEB || roomFailed;
