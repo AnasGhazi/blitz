@@ -85,8 +85,11 @@ button.yes{background:var(--blue)}
 const $ = id => document.getElementById(id);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const TOUCH = matchMedia("(pointer:coarse)").matches;
-const DEVICE = (u => /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) || (/Mac/.test(u) && navigator.maxTouchPoints > 1) ? "iPad" :
-  /Android/.test(u) ? "Android" : /Mac/.test(u) ? "Mac" : /Windows/.test(u) ? "Windows PC" : "computer")(navigator.userAgent);
+let DEVICE = (u => /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) || (/Mac/.test(u) && navigator.maxTouchPoints > 1) ? "iPad" :
+  /Android/.test(u) ? "Android" : /Mac/.test(u) ? "Mac" : /Windows/.test(u) ? "Windows PC" : /CrOS/.test(u) ? "Chromebook" : /Linux/.test(u) ? "Linux PC" : "Computer")(navigator.userAgent);
+// Some Android browsers tell the model. Use it if it reads like a name ("Pixel 8"), not a part number.
+if (DEVICE === "Android" && navigator.userAgentData && navigator.userAgentData.getHighEntropyValues)
+  navigator.userAgentData.getHighEntropyValues(["model"]).then(({ model }) => { if (/^SM-/.test(model)) DEVICE = "Galaxy"; else if (/[a-z]{2}/.test(model)) DEVICE = model.slice(0, 15).trim(); }).catch(() => {});
 
 /* ---------- Rules. Units are the same on every screen. ----------
    Each player simulates only their own arena. x is the distance towards the rival, y is the
@@ -236,10 +239,19 @@ const Snd = {
    A dropped update is repaired by the next one, and each update repeats recent shots. ---------- */
 let room = null, roomFailed = false;
 const NAMES = ["Nova", "Comet", "Bolt", "Rocket", "Pixel", "Turbo", "Viper", "Echo", "Storm", "Ghost", "Laser", "Orbit", "Flash", "Titan", "Zero", "Rogue"];
-let myName = "";
-const rename = n => { myName = n; try { localStorage.setItem("blitz-name", n); } catch {} };
-try { myName = localStorage.getItem("blitz-name") || ""; } catch {}
-if (!NAMES.includes(myName)) rename(NAMES[Math.random() * NAMES.length | 0]);
+let nick = "", myName = DEVICE;                   // named after the device, unless a nickname was picked
+const joined = Date.now();
+const rename = n => { nick = n; if (n) myName = n; try { localStorage.setItem("blitz-nick", n); } catch {} };
+try { nick = localStorage.getItem("blitz-nick") || ""; } catch {}
+if (!NAMES.includes(nick)) nick = "";
+// Two iPhones become "iPhone" and "iPhone 2". Whoever came first keeps the plain name, so every screen agrees.
+function pickName() {
+  if (nick) return void (myName = nick);
+  const taken = Net.others.filter(({ peer, presence: s }) => s.j < joined || (s.j === joined && peer < Net.me.peer)).map(p => p.presence.n);
+  let i = 1; const name = () => i === 1 ? DEVICE : DEVICE + " " + i;
+  while (taken.includes(name())) i++;
+  myName = name();
+}
 // Devices this one has played before start automatically with it from then on.
 let deviceId = "", known = [];
 try { deviceId = localStorage.getItem("blitz-id") || ""; known = JSON.parse(localStorage.getItem("blitz-known") || "[]"); } catch {}
@@ -261,11 +273,12 @@ const Net = {
     if (!room) return;
     const all = room.peers(); this.me = all.find(p => p.sameTab) || this.me;
     this.others = all.filter(p => !p.sameTab && p.kind === "viewer");
+    if (game.mode !== "match") pickName();
   },
   peer(id) { return this.others.find(p => p.peer === id); },
   send(now, force) {
     if (!room || (!force && now - this.lastAt < 40)) return;
-    const s = { n: myName, i: deviceId, d: DEVICE, t: TOUCH, k: Link.keys, nh: Link.nearHub, mu: musicOn && !!Snd.ctx, st: game.mode, w: this.want, a: document.hidden, m: game.mode === "match" ? game.wire(now) : null };
+    const s = { n: myName, j: joined, i: deviceId, d: DEVICE, t: TOUCH, k: Link.keys, nh: Link.nearHub, mu: musicOn && !!Snd.ctx, st: game.mode, w: this.want, a: document.hidden, m: game.mode === "match" ? game.wire(now) : null };
     const j = JSON.stringify(s);
     if (j === this.last) return;
     this.last = j; this.lastAt = now;
@@ -532,8 +545,8 @@ async function p2pRoom() {
 }
 
 const validShot = s => s && Number.isFinite(s.id) && SHOTS[s.k] && Number.isFinite(s.y) && Number.isFinite(s.in);
-const nameOf = p => typeof p.presence.n === "string" && p.presence.n ? p.presence.n.slice(0, 14) : "Player";
-const kindOf = p => typeof p.presence.d === "string" ? p.presence.d.slice(0, 14) : "device";
+const nameOf = p => typeof p.presence.n === "string" && p.presence.n ? p.presence.n.slice(0, 18) : "Player";
+const kindOf = p => typeof p.presence.d === "string" ? p.presence.d.slice(0, 18) : "device";
 
 /* ---------- Game ---------- */
 let me = new Arena(GEO.side);
@@ -850,7 +863,7 @@ function ui() {
   }
 }
 let lobbyKey = "";
-const title = p => nameOf(p) + " (" + kindOf(p) + ")";
+const title = p => nameOf(p).startsWith(kindOf(p)) ? nameOf(p) : nameOf(p) + " (" + kindOf(p) + ")";
 function challengeButton(p, long) {
   const b = document.createElement("button"), asks = Net.me && p.presence.w === Net.me.peer, picked = game.pick === p.peer;
   b.textContent = asks ? "Accept challenge" + (long ? " from " + title(p) : "") : picked ? (long ? "Waiting for " + nameOf(p) : "Cancel") : "Challenge" + (long ? " " + title(p) : "");
@@ -895,7 +908,7 @@ $("play").onclick = () => { begin(); game.start("wait"); $("play").blur(); };
 $("bot").onclick = () => { begin(); game.start("practice"); $("bot").blur(); };
 addEventListener("click", () => Snd.unlock(), true);   // any tap on the menu turns the sound on
 $("musicBtn").onclick = () => { musicOn = !musicOn; try { localStorage.setItem("blitz-music", musicOn ? "on" : "off"); } catch {} Snd.unlock(); };
-$("name").onclick = () => rename(NAMES[(NAMES.indexOf(myName) + 1) % NAMES.length]);
+$("name").onclick = () => rename(NAMES[NAMES.indexOf(nick) + 1] || "");   // through the nicknames, then back to the device
 $("inviteBtn").onclick = () => { if (!Link.code) Link.join(randomCode()); inviting = true; ui(); };
 $("inviteDone").onclick = () => { inviting = false; ui(); };
 $("inviteOff").onclick = () => { inviting = false; Link.join(""); ui(); };
@@ -905,7 +918,7 @@ $("home").onclick = () => { game.menu(); $("home").blur(); };
 $("back").onclick = () => { game.menu(); $("back").blur(); };
 
 // Phones keep old tabs for days, and an old version can't always see a new one: update while on the menu.
-const BUILD = "5";
+const BUILD = "6";
 async function checkVersion() {
   if (!WEB || document.hidden || game.mode !== "menu" || inviting) return;
   try {
