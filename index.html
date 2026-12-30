@@ -566,7 +566,7 @@ const game = {
     Object.assign(foe, { away: false, name: opp ? nameOf(opp) : "Bot", device: opp ? kindOf(opp) : "" });
     if (opp) remember(opp.presence.i);
     this.overAt = 0; this.newRound(1); if (mode === "wait") this.goAt = 0;
-    aura.pings.length = 0;
+    pings = [];
     Snd.tune("GameplayBgm.mp3"); ui();
   },
   newRound(r) {
@@ -574,7 +574,7 @@ const game = {
     this.round = r; this.goAt = performance.now() + 3000 - this.rtt / 2; this.overAt = 0;
     me.reset(); foe.hp = 100;
     if (this.bot) this.bot.a.reset();
-    fx.length = 0; aura.pings.length = 0; Snd.charge(false); ui();
+    fx.length = 0; pings = []; Snd.charge(false); ui();
   },
   outcome() {                                    // both devices work this out from the same two numbers
     if (me.hp > 0 && foe.hp > 0) return null;
@@ -583,7 +583,7 @@ const game = {
   commit() { this.wins = this.score(); },
   score() { const o = this.overAt && this.outcome(); return [this.wins[0] + (o === "win"), this.wins[1] + (o === "lose")]; },
   wire(now) {
-    const m = { r: this.round, hp: me.hp, s: this.sent, p: Math.round(now), o: [Math.round(me.x), Math.round(me.y), Math.round(me.vy)] };
+    const m = { r: this.round, hp: me.hp, s: this.sent, p: Math.round(now), o: [Math.round(me.y), Math.round(me.vy)] };
     if (this.oppSeen) { m.e = this.oppSeen.p; m.h = Math.round(now - this.oppAt); }
     return m;
   },
@@ -760,39 +760,26 @@ function burst(x, y, n) {
 function text(t, x, y, size, color, align = "center") {
   g.font = Math.round(size * 1.25) + "px " + FONT; g.textAlign = align; g.textBaseline = "middle"; g.fillStyle = color; g.fillText(t, x, y);
 }
-/* The opponent's light spills over the shared edge like a radar ping: every moment or so it flares up
-   level with where they are, spreads and fades. The fading pings behind the newest one are the tail. */
-const PING = 800, FADE = 2200;                   // ms between pings, and how long each one lasts
-const aura = { pings: [], lamps: {} };
-function lamp(color) {                           // one soft spot, drawn once and then reused at any size
-  if (!aura.lamps[color]) {
-    const c = aura.lamps[color] = document.createElement("canvas"); c.width = c.height = 128;
-    const q = c.getContext("2d"), n = parseInt(color.slice(1), 16), rgb = [n >> 16, n >> 8 & 255, n & 255].join();
-    const f = q.createRadialGradient(64, 64, 0, 64, 64, 64);
-    for (let i = 0; i <= 10; i++) f.addColorStop(i / 10, `rgba(${rgb},${((1 - i / 10) ** 2).toFixed(3)})`);
-    q.fillStyle = f; q.fillRect(0, 0, 128, 128);
-  }
-  return aura.lamps[color];
-}
-function rivalPlace(now) {                       // [how close, where along the edge], or null when unknown
-  if (game.bot) return [game.bot.a.x / me.geo.D, me.across(game.bot.a.y, SIZE) + SIZE / 2];
+/* A small dot blinks on the shared edge every moment or so, level with where the opponent is, and fades. */
+const PING = 800, FADE = 1500;                   // ms between pings, and how long each one lasts
+let pings = [];
+function rivalPlace(now) {                       // where along the shared edge, or null when unknown
+  if (game.bot) return me.across(game.bot.a.y, SIZE) + SIZE / 2;
   const o = game.mode === "match" && game.oppSeen && game.oppSeen.o;
   if (!Array.isArray(o) || !o.every(Number.isFinite)) return null;
   const late = Math.min(0.2, (now - game.oppAt + game.rtt / 2) / 1000);   // carry on moving until the next update
-  return [o[0] / me.geo.D, me.across(clamp(o[1] + o[2] * late, me.geo.lo, me.geo.L - SIZE - me.geo.hi), SIZE) + SIZE / 2];
+  return me.across(clamp(o[0] + o[1] * late, me.geo.lo, me.geo.L - SIZE - me.geo.hi), SIZE) + SIZE / 2;
 }
-function drawAura(now, color, spot, ring) {
-  const at = rivalPlace(now), last = aura.pings[aura.pings.length - 1];
-  if (at && !game.pauseText && !game.overAt && now >= game.goAt && (!last || now - last.t >= PING)) aura.pings.push({ t: now, y: at[1], near: clamp(at[0], 0, 1) });
-  while (aura.pings.length && now - aura.pings[0].t > FADE) aura.pings.shift();
-  const img = lamp(color); g.globalCompositeOperation = "lighter";
-  for (const p of aura.pings) {
-    const k = (now - p.t) / FADE, up = Math.min(1, (now - p.t) / 90), out = 1 - (1 - k) ** 3, size = (0.8 + 0.4 * p.near) * (0.65 + 0.5 * out);
-    g.globalAlpha = 0.85 * up * (1 - k) ** 2; spot(img, p.y, 210 * size, 150 * size);
-    g.globalAlpha = 0.9 * up * (1 - k) ** 4; spot(img, p.y, 60, 75);
-    g.globalAlpha = 0.35 * up * (1 - k) ** 2; g.strokeStyle = color; g.lineWidth = 3 + 5 * (1 - k); ring(p.y, 40 + 190 * out);
+function drawPings(now, color, dot) {
+  const y = rivalPlace(now), last = pings[pings.length - 1];
+  if (y !== null && !game.pauseText && !game.overAt && now >= game.goAt && (!last || now - last.t >= PING)) pings.push({ t: now, y });
+  pings = pings.filter(p => now - p.t < FADE);
+  g.fillStyle = color;
+  for (const p of pings) {
+    const age = now - p.t, k = age / FADE;
+    g.globalAlpha = Math.min(1, 1.5 * (1 - k)); dot(p.y, 1 + 0.5 * Math.max(0, 1 - age / 160));   // pops in slightly larger
   }
-  g.globalAlpha = 1; g.globalCompositeOperation = "source-over";
+  g.globalAlpha = 1;
 }
 const flash = now => Math.floor(now / 33) % 2;
 
@@ -820,9 +807,8 @@ function draw(now, dt) {
   g.fillStyle = "#ffffff0d"; g.fillRect(0, 0, aw, ah);
   g.save(); g.beginPath(); g.rect(0, 0, aw, ah); g.clip();
 
-  if (game.mode !== "wait") drawAura(now, theirs, (img, y, d, l) => {   // d: reach into this screen, l: half the length along the edge
-    if (up) g.drawImage(img, y - l, -d, 2 * l, 2 * d); else g.drawImage(img, (left ? G.D : 0) - d, y - l, 2 * d, 2 * l);
-  }, (y, r) => { g.beginPath(); g.arc(up ? y : left ? G.D : 0, up ? 0 : y, r, 0, 6.3); g.stroke(); });
+  const R = Math.max(14, 6 / s);                 // stays visible on a small phone
+  if (game.mode !== "wait") drawPings(now, theirs, (y, z) => { const x = G.D - R - 8; g.beginPath(); g.arc(up ? y : left ? x : G.D - x, up ? G.D - x : y, R * z, 0, 6.3); g.fill(); });
   const shot = (b, color, tail) => {
     const z = SHOTS[b.k].size, t = me.speed(b.k) * 0.07, i = z * 0.27;
     g.globalAlpha = 0.3; box(tail < 0 ? b.x - t : b.x + z, b.y + z * 0.15, t, z * 0.7, color); g.globalAlpha = 1;
@@ -956,7 +942,7 @@ $("home").onclick = () => { game.menu(); $("home").blur(); };
 $("back").onclick = () => { game.menu(); $("back").blur(); };
 
 // Phones keep old tabs for days, and an old version can't always see a new one: update while on the menu.
-const BUILD = "8";
+const BUILD = "9";
 async function checkVersion() {
   if (!WEB || document.hidden || game.mode !== "menu" || inviting) return;
   try {
